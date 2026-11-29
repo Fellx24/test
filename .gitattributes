@@ -1,0 +1,5 @@
+# Preserve the legacy mixed line endings in this versioned Gradle file.
+app/build.gradle.kts -text
+# Unified diff context lines use a leading space, including blank context lines.
+# Ignore those structural spaces when checking this patch file.
+native/youtube/hev-youtube-media-counter.patch whitespace=-blank-at-eol

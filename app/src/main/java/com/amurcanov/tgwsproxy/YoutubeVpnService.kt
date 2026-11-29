@@ -138,6 +138,8 @@ class YoutubeVpnService : VpnService() {
         Log.i(TAG, "YouTube local VPN service destroyed")
         destroyed = true
         scope.cancel()
+        _youtubeMediaBytes.value = null
+        youtubeMediaTestSession.reset()
         if (_status.value != Status.Failed) _status.value = Status.Off
         super.onDestroy()
     }
@@ -494,6 +496,10 @@ class YoutubeVpnService : VpnService() {
             "A YouTube networking component stopped"
         }
 
+        _youtubeMediaBytes.value = YouTubeMediaProbe.sampleBytes {
+            YoutubeTunnel.TProxyGetYoutubeMediaBytes()
+        }
+
         val stats = runCatching { YoutubeTunnel.TProxyGetStats() }.getOrNull()
         if (stats == null || stats.size != TUNNEL_STATS_FIELDS) {
             if (!tunnelStatsWarningLogged) {
@@ -596,6 +602,14 @@ class YoutubeVpnService : VpnService() {
         private val engineLock = Mutex()
         private val _status = MutableStateFlow(Status.Off)
         val status = _status.asStateFlow()
+        private val _youtubeMediaBytes = MutableStateFlow<Long?>(null)
+        val youtubeMediaBytes = _youtubeMediaBytes.asStateFlow()
+        internal val youtubeMediaTestSession = YouTubeMediaTestSession()
+
+        internal fun sampleYoutubeMediaBytes(): Long? =
+            YouTubeMediaProbe.sampleBytes {
+                YoutubeTunnel.TProxyGetYoutubeMediaBytes()
+            }
 
         internal fun start(
             context: Context,
@@ -615,6 +629,44 @@ class YoutubeVpnService : VpnService() {
     }
 }
 
+internal data class YouTubeMediaTestState(
+    val baselineBytes: Long? = null,
+    val result: YouTubeMediaTestResult? = null
+) {
+    val isActive: Boolean get() = baselineBytes != null
+}
+
+internal class YouTubeMediaTestSession {
+    private val _state = MutableStateFlow(YouTubeMediaTestState())
+    val state = _state.asStateFlow()
+
+    @Synchronized
+    fun start(currentBytes: Long): Boolean {
+        if (_state.value.isActive) return false
+        _state.value = YouTubeMediaTestState(baselineBytes = currentBytes)
+        return true
+    }
+
+    @Synchronized
+    fun finish(currentBytes: Long?): YouTubeMediaTestResult? {
+        val baselineBytes = _state.value.baselineBytes ?: return null
+        val receivedBytes = currentBytes?.let {
+            YouTubeMediaProbe.receivedBytes(baselineBytes, it)
+        }
+        return YouTubeMediaProbe.result(receivedBytes).also { result ->
+            _state.value = YouTubeMediaTestState(result = result)
+        }
+    }
+
+    @Synchronized
+    fun cancel() {
+        _state.value = YouTubeMediaTestState()
+    }
+
+    @Synchronized
+    fun reset() = cancel()
+}
+
 @Keep
 internal object YoutubeDpi {
     init { System.loadLibrary("youtube-dpi") }
@@ -632,4 +684,5 @@ internal object YoutubeTunnel {
     @JvmStatic external fun TProxyStopService(): Boolean
     @JvmStatic external fun TProxyIsRunning(): Boolean
     @JvmStatic external fun TProxyGetStats(): LongArray
+    @JvmStatic external fun TProxyGetYoutubeMediaBytes(): Long
 }

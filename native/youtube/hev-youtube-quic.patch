@@ -1,8 +1,7 @@
 diff --git a/src/hev-socks5-tunnel.c b/src/hev-socks5-tunnel.c
-index 74f0c10..630dbbb 100644
 --- a/src/hev-socks5-tunnel.c
 +++ b/src/hev-socks5-tunnel.c
-@@ -310,0 +311,19 @@ exit:
+@@ -310,0 +312,19 @@ exit:
 +static bool
 +youtube_host_matches (const char *host, const char *suffix)
 +{
@@ -22,7 +21,7 @@ index 74f0c10..630dbbb 100644
 +                    youtube_host_matches (host, "googlevideo.com"));
 +}
 +
-@@ -339,0 +359,12 @@ udp_recv_handler (void *arg, struct udp_pcb *pcb, struct pbuf *p,
+@@ -339,0 +360,12 @@ udp_recv_handler (void *arg, struct udp_pcb *pcb, struct pbuf *p,
 +    if (dns && (port == 443) && (addr->type == IPADDR_TYPE_V4)) {
 +        const char *host;
 +

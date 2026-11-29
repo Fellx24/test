@@ -41,7 +41,8 @@ Get-PinnedSource (Join-Path $hevTunnel 'third-part/hev-task-system') 'heiher/hev
 Get-PinnedSource (Join-Path $hevTunnel 'third-part/lwip') 'heiher/lwip' '8115cd6150ab32500db3d4d8bd8ad7ec6648534c'
 Get-PinnedSource (Join-Path $hevTunnel 'third-part/yaml') 'heiher/yaml' '0c82efd10dc67b9e7f159d2c7f5d1dc3c1b5bc11'
 
-$hevPatch = Join-Path $PSScriptRoot 'hev-youtube-quic.patch'
+$hevQuicPatch = Join-Path $PSScriptRoot 'hev-youtube-quic.patch'
+$hevMediaCounterPatch = Join-Path $PSScriptRoot 'hev-youtube-media-counter.patch'
 $hevSource = Join-Path $hevTunnel 'src/hev-socks5-tunnel.c'
 
 function Test-HevPatchPlacement($SourceText) {
@@ -54,39 +55,105 @@ function Test-HevPatchPlacement($SourceText) {
 }
 
 $hevSourceText = [System.IO.File]::ReadAllText($hevSource)
-$hevPatchMarkers = @(
+$hevQuicMarkers = @(
     [regex]::Matches($hevSourceText, '(?m)^youtube_host_matches\s*\(').Count,
     [regex]::Matches($hevSourceText, '(?m)^youtube_udp_target\s*\(').Count,
     [regex]::Matches($hevSourceText, 'if \(dns && \(port == 443\) && \(addr->type == IPADDR_TYPE_V4\)\)').Count,
     [regex]::Matches($hevSourceText, 'Drop QUIC to let clients retry over TCP\.').Count
 ) -join ','
 
-if ($hevPatchMarkers -eq '1,1,1,1') {
+$hevMediaCounterFiles = @(
+    'src/hev-jni.c',
+    'src/hev-main.h',
+    'src/hev-socks5-session-tcp.c',
+    'src/hev-socks5-session-tcp.h',
+    'src/hev-socks5-tunnel.c',
+    'src/hev-socks5-tunnel.h'
+) | ForEach-Object { [System.IO.File]::ReadAllText((Join-Path $hevTunnel $_)) }
+$hevMediaCounterText = $hevMediaCounterFiles -join "`n"
+$hevMediaCounterMarkers = @(
+    [regex]::Matches($hevMediaCounterText, 'TProxyGetYoutubeMediaBytes').Count,
+    [regex]::Matches($hevMediaCounterText, 'native_get_youtube_media_bytes\s*\(').Count,
+    [regex]::Matches($hevMediaCounterText, '(?m)^youtube_media_addr\s*\(').Count,
+    [regex]::Matches($hevMediaCounterText, 'self->youtube_media').Count,
+    [regex]::Matches($hevMediaCounterText, 'stat_youtube_media_bytes').Count,
+    [regex]::Matches($hevMediaCounterText, 'hev_socks5_tunnel_add_youtube_media_bytes').Count,
+    [regex]::Matches($hevMediaCounterText, 'hev_socks5_tunnel_youtube_media_bytes').Count
+) -join ','
+
+$cleanQuicState = $hevQuicMarkers -eq '0,0,0,0'
+$patchedQuicState = $hevQuicMarkers -eq '1,1,1,1'
+$cleanMediaCounterState = $hevMediaCounterMarkers -eq '0,0,0,0,0,0,0'
+$patchedMediaCounterState = $hevMediaCounterMarkers -eq '1,2,1,2,4,3,4'
+
+if ($patchedQuicState -and $patchedMediaCounterState) {
     if (-not (Test-HevPatchPlacement $hevSourceText)) { throw 'The HEV QUIC drop block is outside udp_recv_handler.' }
-    & git -C $hevTunnel apply --unidiff-zero --recount --reverse --check --ignore-space-change $hevPatch 2>$null
-    if ($LASTEXITCODE -ne 0) { throw 'The HEV source contains the patch markers, but does not match the expected patch.' }
-} elseif ($hevPatchMarkers -eq '0,0,0,0') {
-    & git -C $hevTunnel apply --unidiff-zero --recount --check --ignore-space-change $hevPatch 2>$null
-    if ($LASTEXITCODE -ne 0) { throw 'The HEV source is not clean or the patch no longer applies.' }
-
-    & git -C $hevTunnel apply --unidiff-zero --recount --ignore-space-change $hevPatch
-    if ($LASTEXITCODE -ne 0) { throw 'Could not patch the HEV UDP relay.' }
-
-    $hevSourceText = [System.IO.File]::ReadAllText($hevSource)
-    $hevPatchMarkers = @(
-        [regex]::Matches($hevSourceText, '(?m)^youtube_host_matches\s*\(').Count,
-        [regex]::Matches($hevSourceText, '(?m)^youtube_udp_target\s*\(').Count,
-        [regex]::Matches($hevSourceText, 'if \(dns && \(port == 443\) && \(addr->type == IPADDR_TYPE_V4\)\)').Count,
-        [regex]::Matches($hevSourceText, 'Drop QUIC to let clients retry over TCP\.').Count
-    ) -join ','
-    if ($hevPatchMarkers -ne '1,1,1,1') { throw 'The HEV patch markers are missing, duplicated, or incomplete after patching.' }
-    if (-not (Test-HevPatchPlacement $hevSourceText)) { throw 'The HEV QUIC drop block was not inserted in udp_recv_handler.' }
-
-    & git -C $hevTunnel apply --unidiff-zero --recount --reverse --check --ignore-space-change $hevPatch 2>$null
-    if ($LASTEXITCODE -ne 0) { throw 'The patched HEV source does not match the expected reverse patch.' }
+    & git -C $hevTunnel apply --unidiff-zero --recount --reverse --check --ignore-space-change $hevMediaCounterPatch 2>$null
+    if ($LASTEXITCODE -ne 0) {
+        $mainHeaderPath = Join-Path $hevTunnel 'src/hev-main.h'
+        $mainHeader = [System.IO.File]::ReadAllText($mainHeaderPath)
+        $legacyCounterComment = '/** Return downloaded TCP bytes from DNS-mapped googlevideo.com sessions. */'
+        $currentCounterComment = '/** Return relayed TCP bytes for sessions addressed to googlevideo.com names. */'
+        if ([regex]::Matches($mainHeader, [regex]::Escape($legacyCounterComment)).Count -ne 1) {
+            throw 'The HEV media-counter markers exist, but do not match the expected patch.'
+        }
+        $mainHeader = $mainHeader.Replace($legacyCounterComment, $currentCounterComment)
+        [System.IO.File]::WriteAllText($mainHeaderPath, $mainHeader)
+        & git -C $hevTunnel apply --unidiff-zero --recount --reverse --check --ignore-space-change $hevMediaCounterPatch 2>$null
+        if ($LASTEXITCODE -ne 0) { throw 'The HEV media-counter source differs from both the current and recognized legacy patch.' }
+    }
+    & git -C $hevTunnel apply --unidiff-zero --recount --reverse --check --ignore-space-change $hevQuicPatch 2>$null
+    if ($LASTEXITCODE -ne 0) { throw 'The HEV QUIC markers exist, but do not match the expected patch.' }
+} elseif ($cleanQuicState -and $cleanMediaCounterState) {
+    & git -C $hevTunnel apply --unidiff-zero --recount --check --ignore-space-change $hevQuicPatch 2>$null
+    if ($LASTEXITCODE -ne 0) { throw 'The clean HEV source does not accept the expected QUIC patch.' }
+    & git -C $hevTunnel apply --unidiff-zero --recount --check --ignore-space-change $hevMediaCounterPatch 2>$null
+    if ($LASTEXITCODE -ne 0) { throw 'The clean HEV source does not accept the expected media-counter patch.' }
+    & git -C $hevTunnel apply --unidiff-zero --recount --ignore-space-change $hevQuicPatch
+    if ($LASTEXITCODE -ne 0) { throw 'Could not apply the HEV QUIC patch.' }
+    & git -C $hevTunnel apply --unidiff-zero --recount --ignore-space-change $hevMediaCounterPatch
+    if ($LASTEXITCODE -ne 0) { throw 'Could not apply the HEV media-counter patch.' }
+} elseif ($patchedQuicState -and $cleanMediaCounterState) {
+    if (-not (Test-HevPatchPlacement $hevSourceText)) { throw 'The existing HEV QUIC drop block is outside udp_recv_handler.' }
+    & git -C $hevTunnel apply --unidiff-zero --recount --reverse --check --ignore-space-change $hevQuicPatch 2>$null
+    if ($LASTEXITCODE -ne 0) { throw 'The existing HEV QUIC patch does not match the expected patch.' }
+    & git -C $hevTunnel apply --unidiff-zero --recount --check --ignore-space-change $hevMediaCounterPatch 2>$null
+    if ($LASTEXITCODE -ne 0) { throw 'The HEV QUIC-only source does not accept the media-counter patch.' }
+    & git -C $hevTunnel apply --unidiff-zero --recount --ignore-space-change $hevMediaCounterPatch
+    if ($LASTEXITCODE -ne 0) { throw 'Could not apply the HEV media-counter patch to the existing QUIC-only source.' }
 } else {
-    throw 'The HEV source is partially patched or contains duplicate HEV patch markers; restore a clean pinned dependency.'
+    throw "HEV source has a partial or mixed patch state (QUIC markers: $hevQuicMarkers; media-counter markers: $hevMediaCounterMarkers). Restore a clean pinned dependency or complete both patches."
 }
+
+$hevSourceText = [System.IO.File]::ReadAllText($hevSource)
+$hevQuicMarkers = @(
+    [regex]::Matches($hevSourceText, '(?m)^youtube_host_matches\s*\(').Count,
+    [regex]::Matches($hevSourceText, '(?m)^youtube_udp_target\s*\(').Count,
+    [regex]::Matches($hevSourceText, 'if \(dns && \(port == 443\) && \(addr->type == IPADDR_TYPE_V4\)\)').Count,
+    [regex]::Matches($hevSourceText, 'Drop QUIC to let clients retry over TCP\.').Count
+) -join ','
+$hevMediaCounterFiles = @(
+    'src/hev-jni.c', 'src/hev-main.h', 'src/hev-socks5-session-tcp.c',
+    'src/hev-socks5-session-tcp.h', 'src/hev-socks5-tunnel.c', 'src/hev-socks5-tunnel.h'
+) | ForEach-Object { [System.IO.File]::ReadAllText((Join-Path $hevTunnel $_)) }
+$hevMediaCounterText = $hevMediaCounterFiles -join "`n"
+$hevMediaCounterMarkers = @(
+    [regex]::Matches($hevMediaCounterText, 'TProxyGetYoutubeMediaBytes').Count,
+    [regex]::Matches($hevMediaCounterText, 'native_get_youtube_media_bytes\s*\(').Count,
+    [regex]::Matches($hevMediaCounterText, '(?m)^youtube_media_addr\s*\(').Count,
+    [regex]::Matches($hevMediaCounterText, 'self->youtube_media').Count,
+    [regex]::Matches($hevMediaCounterText, 'stat_youtube_media_bytes').Count,
+    [regex]::Matches($hevMediaCounterText, 'hev_socks5_tunnel_add_youtube_media_bytes').Count,
+    [regex]::Matches($hevMediaCounterText, 'hev_socks5_tunnel_youtube_media_bytes').Count
+) -join ','
+if ($hevQuicMarkers -ne '1,1,1,1' -or $hevMediaCounterMarkers -ne '1,2,1,2,4,3,4') {
+    throw "HEV patch markers are missing, duplicated, or incomplete (QUIC: $hevQuicMarkers; media-counter: $hevMediaCounterMarkers)."
+}
+if (-not (Test-HevPatchPlacement $hevSourceText)) { throw 'The HEV QUIC drop block was not inserted in udp_recv_handler.' }
+& git -C $hevTunnel apply --unidiff-zero --recount --reverse --check --ignore-space-change $hevMediaCounterPatch 2>$null
+if ($LASTEXITCODE -ne 0) { throw 'The patched HEV source does not match the expected media-counter patch.' }
+& git -C $hevTunnel apply --unidiff-zero --recount --reverse --check --ignore-space-change $hevQuicPatch 2>$null
+if ($LASTEXITCODE -ne 0) { throw 'The patched HEV source does not match the expected QUIC patch.' }
 
 $patchedByeDpi = Join-Path $Dependencies 'youtube-byedpi-sources'
 New-Item -ItemType Directory -Path $patchedByeDpi -Force | Out-Null
@@ -128,7 +195,7 @@ $requiredStrings = @{
         'discord.com',
         '.discord-attachments-uploads-prd.storage.googleapis.com'
     )
-    'libhev-socks5-tunnel.so' = @('youtube.com', 'googlevideo.com')
+    'libhev-socks5-tunnel.so' = @('youtube.com', 'googlevideo.com', 'TProxyGetYoutubeMediaBytes')
 }
 
 foreach ($abi in $targets.Keys) {

@@ -1,8 +1,12 @@
 package com.amurcanov.tgwsproxy.ui
 
 import android.app.Activity
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.net.VpnService
+import android.text.format.Formatter
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -35,6 +39,8 @@ import com.amurcanov.tgwsproxy.YoutubeVpnService
 import com.amurcanov.tgwsproxy.YoutubeVpnService.Status
 import com.amurcanov.tgwsproxy.YouTubeConnectionDiagnostic
 import com.amurcanov.tgwsproxy.YouTubeEndpointCheck
+import com.amurcanov.tgwsproxy.YouTubeMediaCheckResult
+import com.amurcanov.tgwsproxy.YouTubeMediaProbe
 import com.amurcanov.tgwsproxy.YouTubeProbeIssue
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
@@ -46,11 +52,14 @@ import kotlinx.coroutines.withContext
 internal fun YoutubeControls() {
     val context = LocalContext.current
     val status by YoutubeVpnService.status.collectAsStateWithLifecycle()
+    val youtubeMediaBytes by YoutubeVpnService.youtubeMediaBytes.collectAsStateWithLifecycle()
+    val mediaTestState by YoutubeVpnService.youtubeMediaTestSession.state.collectAsStateWithLifecycle()
     val settingsStore = remember(context) { SettingsStore(context) }
     val scope = rememberCoroutineScope()
     val connectionChecks = remember { mutableStateListOf<YouTubeEndpointCheck>() }
     var checkingConnection by remember { mutableStateOf(false) }
     var connectionCheckNotice by remember { mutableStateOf<String?>(null) }
+    var mediaTestNotice by remember { mutableStateOf<String?>(null) }
     val selectedProfile by settingsStore.youtubeBypassProfile.collectAsStateWithLifecycle(
         initialValue = SettingsStore.AUTO_YOUTUBE_BYPASS_PROFILE
     )
@@ -160,6 +169,91 @@ internal fun YoutubeControls() {
                 else -> R.string.youtube_enable
             }))
         }
+        Text(
+            youtubeMediaBytes?.let { bytes ->
+                stringResource(
+                    R.string.youtube_media_counter,
+                    Formatter.formatShortFileSize(context, bytes)
+                )
+            } ?: stringResource(R.string.youtube_media_counter_unavailable),
+            color = colors.onSurfaceVariant,
+            style = MaterialTheme.typography.bodySmall
+        )
+        Text(
+            stringResource(R.string.youtube_media_test_help),
+            color = colors.onSurfaceVariant,
+            style = MaterialTheme.typography.bodySmall
+        )
+        Button(
+            onClick = {
+                if (status != Status.On) {
+                    mediaTestNotice = context.getString(R.string.youtube_media_test_requires_vpn)
+                } else {
+                    val baselineBytes = YoutubeVpnService.sampleYoutubeMediaBytes()
+                    if (baselineBytes == null) {
+                        mediaTestNotice = context.getString(R.string.youtube_media_test_counter_unavailable)
+                    } else {
+                        YoutubeVpnService.youtubeMediaTestSession.start(baselineBytes)
+                        mediaTestNotice = context.getString(R.string.youtube_media_test_instructions)
+                        try {
+                            context.startActivity(
+                                Intent(
+                                    Intent.ACTION_VIEW,
+                                    Uri.parse(YOUTUBE_TEST_VIDEO_URL)
+                                ).setPackage(YOUTUBE_APP_PACKAGE)
+                            )
+                        } catch (error: ActivityNotFoundException) {
+                            YoutubeVpnService.youtubeMediaTestSession.cancel()
+                            mediaTestNotice = context.getString(R.string.youtube_media_test_app_missing)
+                        }
+                    }
+                }
+            },
+            enabled = status == Status.On && !mediaTestState.isActive,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(stringResource(R.string.youtube_media_test_open))
+        }
+        if (mediaTestState.isActive) {
+            Button(
+                onClick = {
+                    val currentBytes = YoutubeVpnService.sampleYoutubeMediaBytes()
+                    YoutubeVpnService.youtubeMediaTestSession.finish(currentBytes)
+                },
+                enabled = status == Status.On,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(stringResource(R.string.youtube_media_test_finish))
+            }
+        }
+        mediaTestNotice?.let {
+            Text(it, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        }
+        mediaTestState.result?.let { result ->
+            val resultString = when (result.classification) {
+                YouTubeMediaCheckResult.NO_BYTES_SEEN -> R.string.youtube_media_test_not_detected
+                YouTubeMediaCheckResult.INSUFFICIENT_DATA -> R.string.youtube_media_test_inconclusive
+                YouTubeMediaCheckResult.GOOGLEVIDEO_TCP_TRAFFIC_SEEN -> R.string.youtube_media_test_detected
+                YouTubeMediaCheckResult.COUNTER_UNAVAILABLE -> R.string.youtube_media_test_counter_unavailable
+            }
+            val resultText = result.receivedBytes?.let { receivedBytes ->
+                stringResource(resultString, Formatter.formatShortFileSize(context, receivedBytes))
+            } ?: stringResource(resultString)
+            Text(
+                resultText,
+                color = if (result.classification == YouTubeMediaCheckResult.GOOGLEVIDEO_TCP_TRAFFIC_SEEN) {
+                    colors.primary
+                } else {
+                    colors.onSurfaceVariant
+                },
+                style = MaterialTheme.typography.bodyMedium
+            )
+        }
+        Text(
+            stringResource(R.string.youtube_media_test_limitations),
+            color = colors.onSurfaceVariant,
+            style = MaterialTheme.typography.bodySmall
+        )
         Button(
             onClick = {
                 if (!checkingConnection) {
@@ -257,6 +351,9 @@ internal fun YoutubeControls() {
         }
     }
 }
+
+private const val YOUTUBE_APP_PACKAGE = "com.google.android.youtube"
+private const val YOUTUBE_TEST_VIDEO_URL = "https://www.youtube.com/watch?v=jNQXAC9IVRw"
 
 private val CONNECTION_CHECK_ENDPOINTS = listOf(
     "www.youtube.com" to "/",
