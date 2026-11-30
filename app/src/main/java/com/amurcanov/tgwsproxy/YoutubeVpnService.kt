@@ -49,10 +49,11 @@ import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
 import kotlin.coroutines.coroutineContext
 
+private typealias BypassProfile = YouTubeBypassProfileCatalog.Profile
+
 class YoutubeVpnService : VpnService() {
     enum class Status { Off, Starting, Testing, On, Stopping, Failed }
 
-    private data class BypassProfile(val id: Int, val name: String)
     private data class ProbeEndpoint(
         val host: String,
         val httpPath: String = "/",
@@ -589,15 +590,8 @@ class YoutubeVpnService : VpnService() {
             ProbeEndpoint("www.youtubekids.com"),
             ProbeEndpoint("music.youtube.com")
         )
-        private val BYPASS_PROFILES = listOf(
-            BypassProfile(0, "Разделение SNI и TLS-записи"),
-            BypassProfile(1, "Разделение и переупорядочивание TLS-пакетов"),
-            BypassProfile(2, "Разделение TLS-записи внутри SNI"),
-            BypassProfile(3, "Fake TLS (TTL 8)"),
-            BypassProfile(4, "Разделение ClientHello в нескольких точках"),
-            BypassProfile(5, "Переупорядочивание частей ClientHello"),
-            BypassProfile(6, "Fake TLS с SNI Google")
-        )
+        private val BYPASS_PROFILES = YouTubeBypassProfileCatalog.profiles
+        internal val CANDIDATE_PROFILE_IDS: List<Int> get() = BYPASS_PROFILES.map { it.id }
 
         private val engineLock = Mutex()
         private val _status = MutableStateFlow(Status.Off)

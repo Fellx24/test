@@ -36,6 +36,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.amurcanov.tgwsproxy.R
 import com.amurcanov.tgwsproxy.SettingsStore
 import com.amurcanov.tgwsproxy.YoutubeVpnService
+import com.amurcanov.tgwsproxy.YouTubeBypassProfileCatalog
 import com.amurcanov.tgwsproxy.YoutubeVpnService.Status
 import com.amurcanov.tgwsproxy.YouTubeConnectionDiagnostic
 import com.amurcanov.tgwsproxy.YouTubeEndpointCheck
@@ -47,6 +48,10 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+internal val YOUTUBE_METHOD_OPTIONS = listOf(
+    SettingsStore.AUTO_YOUTUBE_BYPASS_PROFILE to R.string.youtube_method_auto
+) + YouTubeBypassProfileCatalog.profiles.map { it.id to it.labelRes }
 
 @Composable
 internal fun YoutubeControls() {
@@ -63,16 +68,7 @@ internal fun YoutubeControls() {
     val selectedProfile by settingsStore.youtubeBypassProfile.collectAsStateWithLifecycle(
         initialValue = SettingsStore.AUTO_YOUTUBE_BYPASS_PROFILE
     )
-    val methodOptions = listOf(
-        SettingsStore.AUTO_YOUTUBE_BYPASS_PROFILE to R.string.youtube_method_auto,
-        0 to R.string.youtube_method_split_tls,
-        1 to R.string.youtube_method_disorder_tls,
-        2 to R.string.youtube_method_tls_sni,
-        3 to R.string.youtube_method_fake_tls,
-        4 to R.string.youtube_method_multi_split,
-        5 to R.string.youtube_method_multi_disorder,
-        6 to R.string.youtube_method_fake_tls_sni
-    )
+    val methodOptions = YOUTUBE_METHOD_OPTIONS
     val canChangeMethod = status == Status.Off || status == Status.Failed
 
     fun message(resource: Int) = Toast.makeText(context, resource, Toast.LENGTH_SHORT).show()
@@ -140,6 +136,7 @@ internal fun YoutubeControls() {
                 when (selectedProfile) {
                     3 -> R.string.youtube_fake_tls_note
                     6 -> R.string.youtube_fake_tls_sni_note
+                    7, 8, 9 -> R.string.youtube_method_flowseal_limits
                     else -> R.string.youtube_method_note
                 }
             ),

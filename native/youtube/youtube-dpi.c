@@ -2,6 +2,7 @@
 #include <pthread.h>
 
 #include "youtube-domains.h"
+#include "youtube-flowseal-profile.h"
 
 /* Use ByeDPI's command-line parser without installing process-wide signal handlers. */
 #define main youtube_proxy_main
@@ -46,8 +47,14 @@ int run_youtube_socks(const union sockaddr_u *address)
 
 static void *proxy_worker(void *unused)
 {
-    char *args[16];
+    char *args[32];
     int argc = 0;
+    bool args_overflow = false;
+
+#define APPEND_ARG(value) do { \
+    if (argc < (int)(sizeof(args) / sizeof(args[0])) - 1) args[argc++] = (char *)(value); \
+    else args_overflow = true; \
+} while (0);
 
     (void)unused;
     static struct params defaults;
@@ -60,55 +67,75 @@ static void *proxy_worker(void *unused)
     optind = 1;
     optreset = 1;
 
-    args[argc++] = "ciadpi";
-    args[argc++] = "--ip=127.0.0.1";
-    args[argc++] = "--proto=t";
-    args[argc++] = "--pf=443";
-    args[argc++] = "--hosts=:" YOUTUBE_DOMAINS " " DISCORD_DOMAINS " " DISCORD_EXACT_HOSTS;
+    APPEND_ARG("ciadpi");
+    APPEND_ARG("--ip=127.0.0.1");
+    APPEND_ARG("--proto=t");
+    APPEND_ARG("--pf=443");
+    APPEND_ARG("--hosts=:" YOUTUBE_DOMAINS " " DISCORD_DOMAINS " " DISCORD_EXACT_HOSTS);
 
     switch (proxy_profile) {
         case 1:
             /* Split the SNI and disorder the first TLS records. */
-            args[argc++] = "--split=1+s";
-            args[argc++] = "--disorder=3+s";
-            args[argc++] = "--tlsrec=1+s";
+            APPEND_ARG("--split=1+s");
+            APPEND_ARG("--disorder=3+s");
+            APPEND_ARG("--tlsrec=1+s");
             break;
         case 2:
             /* Fragment the TLS record in the middle of SNI. */
-            args[argc++] = "--tlsrec=3+s";
+            APPEND_ARG("--tlsrec=3+s");
             break;
         case 3:
             /* Send a fake TLS ClientHello with a limited TTL. */
-            args[argc++] = "--fake=-1";
-            args[argc++] = "--ttl=8";
+            APPEND_ARG("--fake=-1");
+            APPEND_ARG("--ttl=8");
             break;
         case 4:
             /* zapret-style multisplit: split at the SNI start and midpoint. */
-            args[argc++] = "--split=1+s";
-            args[argc++] = "--split=0+sm";
-            args[argc++] = "--tlsrec=1+s";
+            APPEND_ARG("--split=1+s");
+            APPEND_ARG("--split=0+sm");
+            APPEND_ARG("--tlsrec=1+s");
             break;
         case 5:
             /* zapret-style multidisorder across multiple ClientHello positions. */
-            args[argc++] = "--disorder=1+s";
-            args[argc++] = "--disorder=0+sm";
-            args[argc++] = "--tlsrec=1+s";
+            APPEND_ARG("--disorder=1+s");
+            APPEND_ARG("--disorder=0+sm");
+            APPEND_ARG("--tlsrec=1+s");
             break;
         case 6:
             /* Fake TLS with a decoy SNI, combined with a TLS-record split. */
-            args[argc++] = "--fake=-1";
-            args[argc++] = "--ttl=8";
-            args[argc++] = "--fake-sni=www.google.com";
-            args[argc++] = "--tlsrec=1+s";
+            APPEND_ARG("--fake=-1");
+            APPEND_ARG("--ttl=8");
+            APPEND_ARG("--fake-sni=www.google.com");
+            APPEND_ARG("--tlsrec=1+s");
+            break;
+        case 7:
+            /* Approximate Flowseal ALT1 in the TLS stream; not a packet-level port. */
+            YOUTUBE_FLOWSEAL_PROFILE_ARGS(7, APPEND_ARG)
+            break;
+        case 8:
+            /* Substitute an SNI-relative split for ALT2's absolute offset; omit seqovl/IP-ID. */
+            YOUTUBE_FLOWSEAL_PROFILE_ARGS(8, APPEND_ARG)
+            break;
+        case 9:
+            /* Distinct randomized fake-TLS stream strategy; packet-level parity is not implied. */
+            YOUTUBE_FLOWSEAL_PROFILE_ARGS(9, APPEND_ARG)
             break;
         default:
             /* Existing split plus TLS-record method. */
-            args[argc++] = "--split=1+s";
-            args[argc++] = "--tlsrec=1+s";
+            APPEND_ARG("--split=1+s");
+            APPEND_ARG("--tlsrec=1+s");
             break;
+    }
+    if (args_overflow) {
+        pthread_mutex_lock(&lock);
+        running = false;
+        pthread_cond_signal(&ready);
+        pthread_mutex_unlock(&lock);
+        return NULL;
     }
     args[argc] = NULL;
     youtube_proxy_main(argc, args);
+#undef APPEND_ARG
 
     pthread_mutex_lock(&lock);
     running = false;
@@ -142,7 +169,7 @@ Java_com_amurcanov_tgwsproxy_YoutubeDpi_start(JNIEnv *env, jobject self, jint pr
 {
     (void)env;
     (void)self;
-    if (profile < 0 || profile > 6) return -1;
+    if (profile < 0 || profile > 9) return -1;
 
     pthread_mutex_lock(&lock);
     if (worker_started) {

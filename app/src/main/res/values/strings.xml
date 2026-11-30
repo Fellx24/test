@@ -59,6 +59,10 @@
     <string name="youtube_method_multi_split">Split ClientHello at multiple points</string>
     <string name="youtube_method_multi_disorder">Send ClientHello pieces in reverse order</string>
     <string name="youtube_method_fake_tls_sni">Fake TLS with SNI google.com</string>
+    <string name="youtube_method_flowseal_inspired">Flowseal-inspired (approximate; not an exact port)</string>
+    <string name="youtube_method_flowseal_alt2_inspired">Flowseal-style SNI + 2 split (approximate)</string>
+    <string name="youtube_method_flowseal_random_fake">Flowseal-style randomized fake TLS (approximate)</string>
+    <string name="youtube_method_flowseal_limits">These are TLS-stream approximations. Packet-level seqovl, TCP timestamps, IP-ID spoofing, hostfakesplit, multidisorder, and WSSIZE are not implemented by this Android path.</string>
     <string name="youtube_method_note">The method takes effect the next time you enable the VPN.</string>
     <string name="youtube_fake_tls_note">Fake TLS uses TTL 8; results depend on your network route.</string>
     <string name="youtube_fake_tls_sni_note">Google SNI is only used in the decoy ClientHello; fake packets use TTL 8.</string>

@@ -23,7 +23,7 @@ class SettingsStore(private val context: Context) {
         const val DEFAULT_LOG_SHOW_INFO = true
         const val DEFAULT_LOG_SHOW_ERROR = false
         const val AUTO_YOUTUBE_BYPASS_PROFILE = -1
-        const val MAX_YOUTUBE_BYPASS_PROFILE = 6
+        const val MAX_YOUTUBE_BYPASS_PROFILE = YouTubeBypassProfileCatalog.MAX_PROFILE_ID
     }
 
     private object Keys {
