@@ -22,6 +22,7 @@ import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.SNIHostName
 import javax.net.ssl.SSLPeerUnverifiedException
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
@@ -36,6 +37,8 @@ internal data class YouTubeEndpointCheck(
     val tcpAddress: String? = null,
     val tcpIssue: YouTubeProbeIssue? = null,
     val tcpDetail: String? = null,
+    val tlsProtocol: String? = null,
+    val tlsCipherSuite: String? = null,
     val tlsIssue: YouTubeProbeIssue? = null,
     val tlsDetail: String? = null,
     val httpStatus: Int? = null,
@@ -48,6 +51,33 @@ internal data class YouTubeEndpointCheck(
 internal enum class YouTubeProbeIssue {
     ANDROID_VERSION_UNSUPPORTED, DNS_TIMEOUT, DNS_NO_RECORDS, DNS_FAILED,
     TCP_TIMEOUT, TCP_FAILED, TLS_TIMEOUT, TLS_FAILED, HTTP_TIMEOUT, HTTP_FAILED, ENDPOINT_FAILED
+}
+
+internal fun choosePreferredProbeResult(
+    current: YouTubeEndpointCheck?,
+    candidate: YouTubeEndpointCheck
+): YouTubeEndpointCheck {
+    if (current == null || candidate.progressRank() > current.progressRank()) return candidate
+    return current
+}
+
+private fun YouTubeEndpointCheck.progressRank(): Int = when {
+    httpStatus != null -> 5
+    httpIssue != null -> 4
+    tlsProtocol != null -> 3
+    tlsIssue != null -> 2
+    tcpAddress != null -> 1
+    tcpIssue != null -> 0
+    else -> -1
+}
+
+internal fun configureHttpsPeerIdentity(socket: SSLSocket, host: String) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+        val parameters = socket.sslParameters
+        parameters.endpointIdentificationAlgorithm = "HTTPS"
+        parameters.serverNames = listOf(SNIHostName(host))
+        socket.sslParameters = parameters
+    }
 }
 
 /** Direct app traffic is excluded from this app's own VPN, so these checks exercise the device network. */
@@ -63,7 +93,6 @@ internal object YouTubeConnectionDiagnostic {
     private const val PORT = 443
     private const val DNS_TIMEOUT_MS = 2_000L
     private const val HOST_TIMEOUT_MS = 8_000L
-    private const val TCP_TIMEOUT_MS = 2_500L
     private const val CONNECT_TIMEOUT_MS = 1_500
     private const val IO_TIMEOUT_MS = 1_500
     private const val MAX_TCP_CANDIDATES = 4
@@ -72,10 +101,13 @@ internal object YouTubeConnectionDiagnostic {
         val currentStage = AtomicReference(Stage.DNS)
         val resolvedAddresses = AtomicReference(emptyList<String>())
         val tcpAddress = AtomicReference<String?>(null)
+        val tlsDetails = AtomicReference<Pair<String, String>?>(null)
+        val bestResult = AtomicReference<YouTubeEndpointCheck?>(null)
         return withTimeoutOrNull(HOST_TIMEOUT_MS) {
-            checkWithinDeadline(host, path, currentStage, resolvedAddresses, tcpAddress)
+            checkWithinDeadline(host, path, currentStage, resolvedAddresses, tcpAddress, tlsDetails, bestResult)
         }
-            ?: when (currentStage.get()) {
+            ?: run {
+                val timedOutResult = when (currentStage.get()) {
                 Stage.DNS -> YouTubeEndpointCheck(host, dnsIssue = YouTubeProbeIssue.DNS_TIMEOUT)
                 Stage.TCP -> YouTubeEndpointCheck(
                     host, addresses = resolvedAddresses.get(), tcpIssue = YouTubeProbeIssue.TCP_TIMEOUT
@@ -86,8 +118,11 @@ internal object YouTubeConnectionDiagnostic {
                 )
                 Stage.HTTP -> YouTubeEndpointCheck(
                     host, addresses = resolvedAddresses.get(), tcpAddress = tcpAddress.get(),
+                    tlsProtocol = tlsDetails.get()?.first, tlsCipherSuite = tlsDetails.get()?.second,
                     httpIssue = YouTubeProbeIssue.HTTP_TIMEOUT
                 )
+            }
+                choosePreferredProbeResult(bestResult.get(), timedOutResult)
             }
     }
 
@@ -96,7 +131,9 @@ internal object YouTubeConnectionDiagnostic {
         path: String,
         currentStage: AtomicReference<Stage>,
         resolvedAddresses: AtomicReference<List<String>>,
-        tcpAddress: AtomicReference<String?>
+        tcpAddress: AtomicReference<String?>,
+        tlsDetails: AtomicReference<Pair<String, String>?>,
+        bestResult: AtomicReference<YouTubeEndpointCheck?>
     ): YouTubeEndpointCheck {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
             return YouTubeEndpointCheck(host, dnsIssue = YouTubeProbeIssue.ANDROID_VERSION_UNSUPPORTED)
@@ -135,35 +172,19 @@ internal object YouTubeConnectionDiagnostic {
 
         val addresses = dnsAnswers.mapNotNull(InetAddress::getHostAddress)
         resolvedAddresses.set(addresses)
-        val deadlineNanos = System.nanoTime() + TCP_TIMEOUT_MS * 1_000_000L
-        var lastTcpIssue: YouTubeProbeIssue? = null
-        var lastTcpDetail: String? = null
-        currentStage.set(Stage.TCP)
+        var best: YouTubeEndpointCheck? = null
         for (address in dnsAnswers.take(MAX_TCP_CANDIDATES)) {
-            val remainingMs = ((deadlineNanos - System.nanoTime()) / 1_000_000L).toInt()
-            if (remainingMs <= 0) {
-                lastTcpIssue = YouTubeProbeIssue.TCP_TIMEOUT
-                break
-            }
-            val remainingCandidates = minOf(MAX_TCP_CANDIDATES, dnsAnswers.size) -
-                dnsAnswers.take(MAX_TCP_CANDIDATES).indexOf(address)
-            val perCandidateTimeout = (remainingMs / remainingCandidates.coerceAtLeast(1)).coerceAtLeast(1)
-            val result = probeAddress(host, path, address, perCandidateTimeout, currentStage, tcpAddress)
-            if (result.tcpAddress != null) return result.copy(addresses = addresses)
-            lastTcpIssue = result.tcpIssue
-            lastTcpDetail = result.tcpDetail
-            if (System.nanoTime() >= deadlineNanos) {
-                lastTcpIssue = YouTubeProbeIssue.TCP_TIMEOUT
-                lastTcpDetail = null
-                break
-            }
+            currentStage.set(Stage.TCP)
+            tcpAddress.set(null)
+            tlsDetails.set(null)
+            val result = probeAddress(
+                host, path, address, CONNECT_TIMEOUT_MS, currentStage, tcpAddress, tlsDetails
+            ).copy(addresses = addresses)
+            best = choosePreferredProbeResult(best, result)
+            bestResult.set(best)
+            if (result.httpStatus != null) return result
         }
-        return YouTubeEndpointCheck(
-            host = host,
-            addresses = addresses,
-            tcpIssue = lastTcpIssue ?: YouTubeProbeIssue.TCP_FAILED,
-            tcpDetail = lastTcpDetail
-        )
+        return best ?: YouTubeEndpointCheck(host, addresses = addresses, tcpIssue = YouTubeProbeIssue.TCP_FAILED)
     }
 
     private fun interleaveFamilies(families: List<FamilyResult>): List<InetAddress> {
@@ -219,7 +240,8 @@ internal object YouTubeConnectionDiagnostic {
         address: InetAddress,
         timeoutMs: Int,
         currentStage: AtomicReference<Stage>,
-        tcpAddress: AtomicReference<String?>
+        tcpAddress: AtomicReference<String?>,
+        tlsDetails: AtomicReference<Pair<String, String>?>
     ): YouTubeEndpointCheck = suspendCancellableCoroutine { continuation ->
         val socket = Socket()
         continuation.invokeOnCancellation { runCatching { socket.close() } }
@@ -236,10 +258,13 @@ internal object YouTubeConnectionDiagnostic {
                     .createSocket(socket, host, PORT, true) as SSLSocket
                 tlsSocket = tls
                 tls.soTimeout = IO_TIMEOUT_MS
+                configureHttpsPeerIdentity(tls, host)
                 tls.startHandshake()
                 if (!HttpsURLConnection.getDefaultHostnameVerifier().verify(host, tls.session)) {
                     throw SSLPeerUnverifiedException("certificate name does not match")
                 }
+                val negotiatedTls = tls.session
+                tlsDetails.set(negotiatedTls.protocol to negotiatedTls.cipherSuite)
 
                 currentStage.set(Stage.HTTP)
                 result = try {
@@ -249,11 +274,19 @@ internal object YouTubeConnectionDiagnostic {
                     )
                     tls.outputStream.flush()
                     val status = HttpStatusLine.parse(readStatusLine(tls))
-                    YouTubeEndpointCheck(host = host, tcpAddress = ip, httpStatus = status)
+                    YouTubeEndpointCheck(
+                        host = host,
+                        tcpAddress = ip,
+                        tlsProtocol = negotiatedTls.protocol,
+                        tlsCipherSuite = negotiatedTls.cipherSuite,
+                        httpStatus = status
+                    )
                 } catch (error: Exception) {
                     YouTubeEndpointCheck(
                         host = host,
                         tcpAddress = ip,
+                        tlsProtocol = negotiatedTls.protocol,
+                        tlsCipherSuite = negotiatedTls.cipherSuite,
                         httpIssue = if (error is SocketTimeoutException) YouTubeProbeIssue.HTTP_TIMEOUT
                         else YouTubeProbeIssue.HTTP_FAILED,
                         httpDetail = if (error is SocketTimeoutException) null else shortError(error)

@@ -2,10 +2,10 @@ package com.amurcanov.tgwsproxy
 
 /** Single source of truth for selectable and service-supported YouTube bypass profiles. */
 internal object YouTubeBypassProfileCatalog {
-    const val FLOWSEAL_INSPIRED_PROFILE_ID = 7
-    const val FLOWSEAL_ALT2_INSPIRED_PROFILE_ID = 8
-    const val FLOWSEAL_RANDOM_FAKE_PROFILE_ID = 9
-    const val MAX_PROFILE_ID = FLOWSEAL_RANDOM_FAKE_PROFILE_ID
+    const val ORIGINAL_CLIENT_HELLO_PROFILE_ID = 7
+    const val SNI_OFFSET_TWO_PROFILE_ID = 8
+    const val RANDOMIZED_FAKE_TLS_PROFILE_ID = 9
+    const val MAX_PROFILE_ID = RANDOMIZED_FAKE_TLS_PROFILE_ID
 
     data class Profile(val id: Int, val labelRes: Int, val name: String)
 
@@ -17,9 +17,9 @@ internal object YouTubeBypassProfileCatalog {
         Profile(4, R.string.youtube_method_multi_split, "Разделение ClientHello в нескольких точках"),
         Profile(5, R.string.youtube_method_multi_disorder, "Переупорядочивание частей ClientHello"),
         Profile(6, R.string.youtube_method_fake_tls_sni, "Fake TLS с SNI Google"),
-        Profile(FLOWSEAL_INSPIRED_PROFILE_ID, R.string.youtube_method_flowseal_inspired, "Flowseal ALT1-style (приближённый)"),
-        Profile(FLOWSEAL_ALT2_INSPIRED_PROFILE_ID, R.string.youtube_method_flowseal_alt2_inspired, "Flowseal-style SNI + 2 split (приближённый)"),
-        Profile(FLOWSEAL_RANDOM_FAKE_PROFILE_ID, R.string.youtube_method_flowseal_random_fake, "Flowseal-style randomized fake TLS (приближённый)")
+        Profile(ORIGINAL_CLIENT_HELLO_PROFILE_ID, R.string.youtube_method_original_client_hello, "TLS с исходной структурой ClientHello"),
+        Profile(SNI_OFFSET_TWO_PROFILE_ID, R.string.youtube_method_sni_offset, "Разделение около SNI + 2"),
+        Profile(RANDOMIZED_FAKE_TLS_PROFILE_ID, R.string.youtube_method_randomized_fake_tls, "Рандомизированный Fake TLS")
     )
 
     val profileIds: List<Int> = profiles.map { it.id }

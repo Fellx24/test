@@ -419,7 +419,7 @@ fun InfoTab(
                         )
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
                         HelpSection(
-                            title = "CloudFlare CDN",
+                            title = "Cloudflare CDN",
                             text = stringResource(R.string.help_cloudflare_text)
                         )
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))

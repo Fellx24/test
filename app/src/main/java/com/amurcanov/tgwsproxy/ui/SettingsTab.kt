@@ -397,7 +397,7 @@ fun SettingsTab(settingsStore: SettingsStore) {
                         modifier = Modifier.size(20.dp)
                     )
                     Text(
-                        "CloudFlare CDN",
+                        "Cloudflare CDN",
                         style = MaterialTheme.typography.titleSmall,
                         color = MaterialTheme.colorScheme.primary,
                         fontWeight = FontWeight.SemiBold

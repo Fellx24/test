@@ -604,10 +604,8 @@ pub async fn cf_connect_domain(
 }
 
 pub fn log_cf_conn_error(msg: &str, err: &WsError) {
-    if let WsError::Io(ref e) = err {
-        if e.kind() == std::io::ErrorKind::ConnectionReset {
-            return;
-        }
+    if err.is_connection_reset() {
+        return;
     }
     if is_http_status_error(err, 429) {
         lwarn!("{}", msg);

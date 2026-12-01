@@ -23,6 +23,7 @@ sha2 = "0.10"
 base64 = "0.22"
 hex = "0.4"
 rand = "0.8"
+ring = "0.17"
 byteorder = "1"
 socket2 = "0.5"
 

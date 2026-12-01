@@ -136,7 +136,10 @@ internal fun YoutubeControls() {
                 when (selectedProfile) {
                     3 -> R.string.youtube_fake_tls_note
                     6 -> R.string.youtube_fake_tls_sni_note
-                    7, 8, 9 -> R.string.youtube_method_flowseal_limits
+                    YouTubeBypassProfileCatalog.ORIGINAL_CLIENT_HELLO_PROFILE_ID,
+                    YouTubeBypassProfileCatalog.SNI_OFFSET_TWO_PROFILE_ID,
+                    YouTubeBypassProfileCatalog.RANDOMIZED_FAKE_TLS_PROFILE_ID ->
+                        R.string.youtube_method_stream_approximation_limits
                     else -> R.string.youtube_method_note
                 }
             ),
@@ -330,6 +333,11 @@ internal fun YoutubeControls() {
                     stringResource(R.string.youtube_connection_tls, when {
                         result.tlsIssue != null -> issueLabel(result.tlsIssue, result.tlsDetail)
                             ?: stringResource(R.string.youtube_connection_not_tested)
+                        result.tlsProtocol != null && result.tlsCipherSuite != null -> stringResource(
+                            R.string.youtube_connection_verified_details,
+                            result.tlsProtocol,
+                            result.tlsCipherSuite
+                        )
                         result.tcpAddress != null -> stringResource(R.string.youtube_connection_verified)
                         else -> stringResource(R.string.youtube_connection_not_tested)
                     }),

@@ -4,6 +4,7 @@ use crate::{ldebug};
 use base64::Engine;
 use byteorder::{BigEndian, ByteOrder};
 use rand::RngCore;
+use ring::digest::{digest, SHA1_FOR_LEGACY_USE_ONLY};
 use rustls::{ClientConfig, RootCertStore};
 use rustls_pki_types::ServerName;
 use std::collections::HashMap;
@@ -65,8 +66,13 @@ impl WsHandshakeError {
 #[derive(Debug)]
 pub enum WsError {
     Io(std::io::Error),
+    Transport {
+        stage: &'static str,
+        source: std::io::Error,
+    },
     Handshake(WsHandshakeError),
     Timeout,
+    StageTimeout(&'static str),
     Canceled,
     Other(String),
 }
@@ -76,7 +82,18 @@ impl WsError {
         match self {
             WsError::Canceled => "canceled".to_string(),
             WsError::Timeout => "timeout".to_string(),
+            WsError::StageTimeout(stage) => format!("{stage} timeout"),
             WsError::Handshake(h) => format!("http {}", h.status_code),
+            WsError::Transport { stage, source } => {
+                let detail = if source.kind() == std::io::ErrorKind::TimedOut
+                    || source.kind() == std::io::ErrorKind::WouldBlock
+                {
+                    "timeout".to_string()
+                } else {
+                    source.to_string()
+                };
+                format!("{stage}: {detail}")
+            }
             WsError::Io(e) => {
                 if e.kind() == std::io::ErrorKind::TimedOut
                     || e.kind() == std::io::ErrorKind::WouldBlock
@@ -101,6 +118,15 @@ impl WsError {
             Some(h)
         } else {
             None
+        }
+    }
+
+    pub fn is_connection_reset(&self) -> bool {
+        match self {
+            WsError::Io(error) | WsError::Transport { source: error, .. } => {
+                error.kind() == std::io::ErrorKind::ConnectionReset
+            }
+            _ => false,
         }
     }
 }
@@ -439,9 +465,9 @@ pub fn ws_handshake_timeout(total: Duration) -> Duration {
     }
 }
 
-fn server_name(domain: &str) -> ServerName<'static> {
+fn server_name(domain: &str) -> Result<ServerName<'static>, WsError> {
     ServerName::try_from(domain.to_string())
-        .unwrap_or_else(|_| ServerName::IpAddress("127.0.0.1".parse::<IpAddr>().unwrap().into()))
+        .map_err(|_| WsError::Other("invalid TLS server name".to_string()))
 }
 
 #[derive(Clone, Copy)]
@@ -476,6 +502,29 @@ pub async fn ws_connect_with_transport(
     timeout: Duration,
     transport: WsTransport,
 ) -> Result<RawWebSocket, WsError> {
+    let total_timeout = if timeout <= Duration::ZERO {
+        Duration::from_secs(5)
+    } else {
+        timeout
+    };
+    match tokio::time::timeout(
+        total_timeout,
+        ws_connect_with_transport_inner(dial_addr, domain, path, total_timeout, transport),
+    )
+    .await
+    {
+        Ok(result) => result,
+        Err(_) => Err(WsError::Timeout),
+    }
+}
+
+async fn ws_connect_with_transport_inner(
+    dial_addr: &str,
+    domain: &str,
+    path: &str,
+    timeout: Duration,
+    transport: WsTransport,
+) -> Result<RawWebSocket, WsError> {
     if dial_addr.is_empty() {
         return Err(WsError::Other("empty dial address".to_string()));
     }
@@ -484,8 +533,13 @@ pub async fn ws_connect_with_transport(
 
     let raw_conn = match tokio::time::timeout(timeout, TcpStream::connect(target_addr)).await {
         Ok(Ok(c)) => c,
-        Ok(Err(e)) => return Err(WsError::Io(e)),
-        Err(_) => return Err(WsError::Timeout),
+        Ok(Err(source)) => {
+            return Err(WsError::Transport {
+                stage: "TCP connect",
+                source,
+            })
+        }
+        Err(_) => return Err(WsError::StageTimeout("TCP connect")),
     };
     set_sock_opts(&raw_conn);
 
@@ -493,18 +547,21 @@ pub async fn ws_connect_with_transport(
         WsTransport::Ws80 => Box::new(raw_conn),
         WsTransport::Wss => {
             let connector = TlsConnector::from(TLS_CONFIG.clone());
-            let handshake = connector.connect(server_name(domain), raw_conn);
+            let handshake = connector.connect(server_name(domain)?, raw_conn);
             match tokio::time::timeout(ws_handshake_timeout(timeout), handshake).await {
                 Ok(Ok(connection)) => Box::new(connection),
-                Ok(Err(e)) => {
-                    if e.kind() != std::io::ErrorKind::ConnectionReset {
-                        ldebug!(" ws tls fail {} via {}: {}", domain, dial_addr, e);
+                Ok(Err(source)) => {
+                    if source.kind() != std::io::ErrorKind::ConnectionReset {
+                        ldebug!(" ws tls fail {} via {}: {}", domain, dial_addr, source);
                     }
-                    return Err(WsError::Io(e));
+                    return Err(WsError::Transport {
+                        stage: "TLS handshake",
+                        source,
+                    });
                 }
                 Err(_) => {
                     ldebug!(" ws tls fail {} via {}: timeout", domain, dial_addr);
-                    return Err(WsError::Timeout);
+                    return Err(WsError::StageTimeout("TLS handshake"));
                 }
             }
         }
@@ -530,17 +587,27 @@ pub async fn ws_connect_with_transport(
 
     match tokio::time::timeout(timeout, write_half.write_all(req.as_bytes())).await {
         Ok(Ok(())) => {}
-        Ok(Err(e)) => return Err(WsError::Io(e)),
-        Err(_) => return Err(WsError::Timeout),
+        Ok(Err(source)) => {
+            return Err(WsError::Transport {
+                stage: "WebSocket upgrade write",
+                source,
+            })
+        }
+        Err(_) => return Err(WsError::StageTimeout("WebSocket upgrade write")),
     }
 
     let mut bufreader = BufReader::with_capacity(4096, read_half);
 
     // читаем заголовки строками
     let mut response_lines: Vec<String> = Vec::new();
+    let mut response_bytes = 0usize;
     let read_result = tokio::time::timeout(timeout, async {
         loop {
             let line = read_line(&mut bufreader).await?;
+            response_bytes = response_bytes.saturating_add(line.len());
+            if response_bytes > MAX_WS_RESPONSE_HEADER_BYTES {
+                return Err(WsError::Other("WebSocket response headers are too large".to_string()));
+            }
             let line = line.trim_end_matches(['\r', '\n']).to_string();
             if line.is_empty() {
                 break;
@@ -556,8 +623,14 @@ pub async fn ws_connect_with_transport(
 
     match read_result {
         Ok(Ok(())) => {}
+        Ok(Err(WsError::Io(source))) => {
+            return Err(WsError::Transport {
+                stage: "WebSocket upgrade response",
+                source,
+            })
+        }
         Ok(Err(e)) => return Err(e),
-        Err(_) => return Err(WsError::Timeout),
+        Err(_) => return Err(WsError::StageTimeout("WebSocket upgrade response")),
     }
 
     if response_lines.is_empty() {
@@ -570,13 +643,14 @@ pub async fn ws_connect_with_transport(
     }
 
     let first_line = response_lines[0].clone();
-    let parts: Vec<&str> = first_line.splitn(3, ' ').collect();
-    let mut status_code = 0;
-    if parts.len() >= 2 {
-        status_code = parts[1].parse::<i32>().unwrap_or(0);
-    }
+    let status_code = parse_http_status_code(&first_line).ok_or_else(|| {
+        WsError::Other("invalid HTTP status line in WebSocket response".to_string())
+    })?;
+    let headers = parse_response_headers(&response_lines[1..])?;
 
     if status_code == 101 {
+        validate_websocket_handshake(&first_line, &headers, &ws_key)
+            .map_err(|reason| WsError::Other(format!("WebSocket handshake rejected: {reason}")))?;
         return Ok(RawWebSocket {
             reader: tokio::sync::Mutex::new(bufreader),
             writer: tokio::sync::Mutex::new(write_half),
@@ -584,15 +658,6 @@ pub async fn ws_connect_with_transport(
         });
     }
 
-    let mut headers = HashMap::new();
-    for hl in &response_lines[1..] {
-        if let Some(idx) = hl.find(':') {
-            headers.insert(
-                hl[..idx].trim().to_lowercase(),
-                hl[idx + 1..].trim().to_string(),
-            );
-        }
-    }
     let location = headers.get("location").cloned().unwrap_or_default();
     Err(WsError::Handshake(WsHandshakeError {
         status_code,
@@ -600,6 +665,93 @@ pub async fn ws_connect_with_transport(
         headers,
         location,
     }))
+}
+
+const WEBSOCKET_GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+const MAX_WS_RESPONSE_HEADER_BYTES: usize = 32 * 1024;
+
+fn parse_http_status_code(status_line: &str) -> Option<i32> {
+    let mut parts = status_line.splitn(3, ' ');
+    let version = parts.next()?;
+    let status = parts.next()?;
+    if !matches!(version, "HTTP/1.0" | "HTTP/1.1")
+        || status.len() != 3
+        || !status.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let code = status.parse::<i32>().ok()?;
+    (100..=599).contains(&code).then_some(code)
+}
+
+fn parse_response_headers(lines: &[String]) -> Result<HashMap<String, String>, WsError> {
+    let mut headers = HashMap::new();
+    for line in lines {
+        let (name, value) = line
+            .split_once(':')
+            .ok_or_else(|| WsError::Other("malformed HTTP response header".to_string()))?;
+        if name.is_empty()
+            || name.bytes().any(|byte| {
+                !(byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte))
+            })
+        {
+            return Err(WsError::Other("invalid HTTP response header name".to_string()));
+        }
+        let key = name.to_ascii_lowercase();
+        let value = value.trim();
+        headers
+            .entry(key)
+            .and_modify(|existing: &mut String| {
+                existing.push_str(", ");
+                existing.push_str(value);
+            })
+            .or_insert_with(|| value.to_string());
+    }
+    Ok(headers)
+}
+
+fn expected_websocket_accept(client_key: &str) -> String {
+    let input = format!("{client_key}{WEBSOCKET_GUID}");
+    base64::engine::general_purpose::STANDARD.encode(digest(&SHA1_FOR_LEGACY_USE_ONLY, input.as_bytes()))
+}
+
+fn contains_header_token(value: Option<&String>, expected: &str) -> bool {
+    value.is_some_and(|value| {
+        value
+            .split(',')
+            .any(|token| token.trim().eq_ignore_ascii_case(expected))
+    })
+}
+
+fn validate_websocket_handshake(
+    status_line: &str,
+    headers: &HashMap<String, String>,
+    client_key: &str,
+) -> Result<(), &'static str> {
+    if !status_line.starts_with("HTTP/1.1 ") || parse_http_status_code(status_line) != Some(101) {
+        return Err("expected HTTP/1.1 101 Switching Protocols");
+    }
+    if !contains_header_token(headers.get("upgrade"), "websocket") {
+        return Err("missing or invalid Upgrade header");
+    }
+    if !contains_header_token(headers.get("connection"), "upgrade") {
+        return Err("missing or invalid Connection upgrade token");
+    }
+    if headers.get("sec-websocket-accept").map(String::as_str)
+        != Some(expected_websocket_accept(client_key).as_str())
+    {
+        return Err("Sec-WebSocket-Accept does not match the request key");
+    }
+    if headers
+        .get("sec-websocket-protocol")
+        .is_some_and(|protocol| protocol != "binary")
+    {
+        return Err("server selected an unrequested WebSocket subprotocol");
+    }
+    if headers.contains_key("sec-websocket-extensions") {
+        return Err("server selected an unrequested WebSocket extension");
+    }
+    Ok(())
 }
 
 async fn read_line<R: AsyncReadExt + Unpin>(reader: &mut R) -> Result<String, WsError> {
@@ -663,4 +815,106 @@ pub async fn connect_one_ws(ip: &str, domains: &[String]) -> Option<RawWebSocket
         }
     }
     None
+}
+
+#[cfg(test)]
+mod handshake_tests {
+    use super::*;
+
+    const CLIENT_KEY: &str = "dGhlIHNhbXBsZSBub25jZQ==";
+    const ACCEPT: &str = "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=";
+
+    fn valid_headers() -> HashMap<String, String> {
+        HashMap::from([
+            ("upgrade".to_string(), "WebSocket".to_string()),
+            ("connection".to_string(), "keep-alive, Upgrade".to_string()),
+            ("sec-websocket-accept".to_string(), ACCEPT.to_string()),
+        ])
+    }
+
+    #[test]
+    fn computes_accept_value_from_rfc_example() {
+        assert_eq!(expected_websocket_accept(CLIENT_KEY), ACCEPT);
+    }
+
+    #[test]
+    fn accepts_complete_case_insensitive_websocket_upgrade() {
+        assert_eq!(
+            validate_websocket_handshake("HTTP/1.1 101 Switching Protocols", &valid_headers(), CLIENT_KEY),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn rejects_non_101_and_http_10_upgrade_status() {
+        let headers = valid_headers();
+        assert!(validate_websocket_handshake("HTTP/1.1 200 OK", &headers, CLIENT_KEY).is_err());
+        assert!(validate_websocket_handshake("HTTP/1.0 101 Switching Protocols", &headers, CLIENT_KEY).is_err());
+    }
+
+    #[test]
+    fn rejects_missing_or_incorrect_upgrade_headers() {
+        let mut headers = valid_headers();
+        headers.remove("upgrade");
+        assert!(validate_websocket_handshake(
+            "HTTP/1.1 101 Switching Protocols",
+            &headers,
+            CLIENT_KEY
+        )
+        .is_err());
+
+        let mut headers = valid_headers();
+        headers.insert("connection".to_string(), "keep-alive".to_string());
+        assert!(validate_websocket_handshake(
+            "HTTP/1.1 101 Switching Protocols",
+            &headers,
+            CLIENT_KEY
+        )
+        .is_err());
+
+        let mut headers = valid_headers();
+        headers.insert("sec-websocket-accept".to_string(), "wrong".to_string());
+        assert!(validate_websocket_handshake(
+            "HTTP/1.1 101 Switching Protocols",
+            &headers,
+            CLIENT_KEY
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn rejects_unrequested_subprotocol_and_extensions() {
+        let mut headers = valid_headers();
+        headers.insert("sec-websocket-protocol".to_string(), "chat".to_string());
+        assert!(validate_websocket_handshake(
+            "HTTP/1.1 101 Switching Protocols",
+            &headers,
+            CLIENT_KEY
+        )
+        .is_err());
+
+        let mut headers = valid_headers();
+        headers.insert("sec-websocket-extensions".to_string(), "permessage-deflate".to_string());
+        assert!(validate_websocket_handshake(
+            "HTTP/1.1 101 Switching Protocols",
+            &headers,
+            CLIENT_KEY
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn rejects_duplicate_accept_headers() {
+        let lines = vec![
+            format!("Sec-WebSocket-Accept: {ACCEPT}"),
+            format!("Sec-WebSocket-Accept: {ACCEPT}"),
+        ];
+        let headers = parse_response_headers(&lines).unwrap();
+        assert!(validate_websocket_handshake(
+            "HTTP/1.1 101 Switching Protocols",
+            &headers,
+            CLIENT_KEY
+        )
+        .is_err());
+    }
 }
