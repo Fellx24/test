@@ -120,6 +120,28 @@ static void *proxy_worker(void *unused)
             /* Distinct randomized fake-TLS stream strategy; packet-level parity is not implied. */
             YOUTUBE_FLOWSEAL_PROFILE_ARGS(9, APPEND_ARG)
             break;
+        case 10:
+            /* Several TLS stream splits for the video-oriented experimental preset. */
+            YOUTUBE_FLOWSEAL_PROFILE_ARGS(10, APPEND_ARG)
+            break;
+        case 11:
+            YOUTUBE_FLOWSEAL_PROFILE_ARGS(11, APPEND_ARG)
+            break;
+        case 12:
+            YOUTUBE_FLOWSEAL_PROFILE_ARGS(12, APPEND_ARG)
+            break;
+        case 13:
+            YOUTUBE_FLOWSEAL_PROFILE_ARGS(13, APPEND_ARG)
+            break;
+        case 14:
+            YOUTUBE_FLOWSEAL_PROFILE_ARGS(14, APPEND_ARG)
+            break;
+        case 15:
+            YOUTUBE_FLOWSEAL_PROFILE_ARGS(15, APPEND_ARG)
+            break;
+        case 16:
+            YOUTUBE_FLOWSEAL_PROFILE_ARGS(16, APPEND_ARG)
+            break;
         default:
             /* Existing split plus TLS-record method. */
             APPEND_ARG("--split=1+s");
@@ -169,7 +191,7 @@ Java_com_amurcanov_tgwsproxy_YoutubeDpi_start(JNIEnv *env, jobject self, jint pr
 {
     (void)env;
     (void)self;
-    if (profile < 0 || profile > 9) return -1;
+    if (profile < 0 || profile > 16) return -1;
 
     pthread_mutex_lock(&lock);
     if (worker_started) {

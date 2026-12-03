@@ -13,7 +13,7 @@
     <string name="youtube_testing">Проверка серверов YouTube…</string>
     <string name="youtube_connection_check">Проверить соединение</string>
     <string name="youtube_connection_checking">Проверка соединения…</string>
-    <string name="youtube_connection_direct_note">Проверка выполняется напрямую, приложение работает в обход собственного VPN. Ответ HTTP подтверждает доступность адреса, но не проверяет воспроизведение видео.</string>
+    <string name="youtube_connection_direct_note">Проверка и локальный прокси используют системный DNS устройства. Для проверки укажите Quad9 9.9.9.9 в настройках активной сети. Android может обходить «Частный DNS» при включённом VPN. DNS VPN 198.18.0.2 нужен для сопоставления доменов, не меняйте его. Ответ HTTP не подтверждает воспроизведение видео.</string>
     <string name="youtube_connection_dns">DNS: %1$s</string>
     <string name="youtube_connection_tcp">TCP 443: %1$s</string>
     <string name="youtube_connection_tls">TLS-рукопожатие и сертификат: %1$s</string>
@@ -63,7 +63,14 @@
     <string name="youtube_method_original_client_hello">Fake TLS с исходной структурой ClientHello (приближённо)</string>
     <string name="youtube_method_sni_offset">Разделение около SNI + 2 с Fake TLS (приближённо)</string>
     <string name="youtube_method_randomized_fake_tls">Рандомизированный Fake TLS (приближённо)</string>
-    <string name="youtube_method_stream_approximation_limits">Эти профили меняют TLS-записи и данные поддельного ClientHello. Они не меняют поля TCP/IP-пакетов и не поддерживают наложение или переупорядочивание пакетов.</string>
+    <string name="youtube_method_googlevideo_multi_split">Fake TLS с несколькими разделениями</string>
+    <string name="youtube_method_random_fake_sni_split">Случайный Fake TLS с разделением SNI</string>
+    <string name="youtube_method_original_fake_multi_split">Исходный Fake TLS с двумя разделениями</string>
+    <string name="youtube_method_random_fake_multi_split">Случайный Fake TLS с несколькими разделениями</string>
+    <string name="youtube_method_original_fake_sni_multi_split">Исходный Fake TLS с разрезами в SNI</string>
+    <string name="youtube_method_random_fake_sni_disorder">Случайный Fake TLS с переупорядочиванием частей потока</string>
+    <string name="youtube_method_simple_fake_tls">Простой Fake TLS без разделения</string>
+    <string name="youtube_method_stream_approximation_limits">Эти профили меняют TLS-записи и данные поддельного ClientHello. Они не меняют поля TCP/IP-пакетов и не создают TCP-перекрытий по sequence number. QUIC отбрасывается, чтобы YouTube повторил запрос по TCP.</string>
     <string name="youtube_method_note">Способ применится при следующем включении VPN.</string>
     <string name="youtube_fake_tls_note">Fake TLS использует TTL 8; результат зависит от маршрута в вашей сети.</string>
     <string name="youtube_fake_tls_sni_note">SNI Google указывается только в поддельном ClientHello; поддельные пакеты отправляются с TTL 8.</string>

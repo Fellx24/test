@@ -13,7 +13,7 @@
     <string name="youtube_testing">Checking YouTube servers…</string>
     <string name="youtube_connection_check">Check connection</string>
     <string name="youtube_connection_checking">Checking connection…</string>
-    <string name="youtube_connection_direct_note">This check uses a direct connection; the app bypasses its VPN. An HTTP response confirms that the address is reachable, but does not test video playback.</string>
+    <string name="youtube_connection_direct_note">These checks and the local proxy use system DNS from the device. To compare DNS, configure Quad9 9.9.9.9 in the active network settings. Android Private DNS may be bypassed while a VPN is active. Keep VPN DNS 198.18.0.2 because it maps hostnames. HTTP responses do not confirm video playback.</string>
     <string name="youtube_connection_dns">DNS: %1$s</string>
     <string name="youtube_connection_tcp">TCP 443: %1$s</string>
     <string name="youtube_connection_tls">TLS handshake and certificate: %1$s</string>
@@ -63,7 +63,14 @@
     <string name="youtube_method_original_client_hello">Fake TLS with original ClientHello structure (approximate)</string>
     <string name="youtube_method_sni_offset">Split near SNI + 2 with Fake TLS (approximate)</string>
     <string name="youtube_method_randomized_fake_tls">Randomized Fake TLS (approximate)</string>
-    <string name="youtube_method_stream_approximation_limits">These presets edit TLS stream records and decoy ClientHello data. They do not change TCP/IP packet fields or support packet overlap and reordering.</string>
+    <string name="youtube_method_googlevideo_multi_split">Fake TLS with multiple splits</string>
+    <string name="youtube_method_random_fake_sni_split">Random Fake TLS with an SNI split</string>
+    <string name="youtube_method_original_fake_multi_split">Original Fake TLS with two splits</string>
+    <string name="youtube_method_random_fake_multi_split">Random Fake TLS with multiple splits</string>
+    <string name="youtube_method_original_fake_sni_multi_split">Original Fake TLS with SNI splits</string>
+    <string name="youtube_method_random_fake_sni_disorder">Random Fake TLS with reordered stream parts</string>
+    <string name="youtube_method_simple_fake_tls">Simple Fake TLS without splitting</string>
+    <string name="youtube_method_stream_approximation_limits">These profiles modify TLS stream records and decoy ClientHello data. They do not alter TCP/IP packet fields or create overlapping TCP sequence ranges. QUIC is dropped so YouTube can retry over TCP.</string>
     <string name="youtube_method_note">The method takes effect the next time you enable the VPN.</string>
     <string name="youtube_fake_tls_note">Fake TLS uses TTL 8; results depend on your network route.</string>
     <string name="youtube_fake_tls_sni_note">Google SNI is only used in the decoy ClientHello; fake packets use TTL 8.</string>

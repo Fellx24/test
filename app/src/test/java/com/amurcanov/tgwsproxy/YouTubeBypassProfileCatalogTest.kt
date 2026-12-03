@@ -11,9 +11,13 @@ class YouTubeBypassProfileCatalogTest {
         assertEquals(7, YouTubeBypassProfileCatalog.ORIGINAL_CLIENT_HELLO_PROFILE_ID)
         assertEquals(8, YouTubeBypassProfileCatalog.SNI_OFFSET_TWO_PROFILE_ID)
         assertEquals(9, YouTubeBypassProfileCatalog.RANDOMIZED_FAKE_TLS_PROFILE_ID)
-        assertEquals(9, YouTubeBypassProfileCatalog.MAX_PROFILE_ID)
+        assertEquals(16, YouTubeBypassProfileCatalog.MAX_PROFILE_ID)
         assertEquals(YouTubeBypassProfileCatalog.MAX_PROFILE_ID, SettingsStore.MAX_YOUTUBE_BYPASS_PROFILE)
         assertEquals(YouTubeBypassProfileCatalog.profileIds, YoutubeVpnService.CANDIDATE_PROFILE_IDS)
+        assertEquals(
+            (10..16).toList() + (0..9).toList(),
+            YouTubeBypassProfileCatalog.automaticProfileIds
+        )
         assertEquals(
             (-1..YouTubeBypassProfileCatalog.MAX_PROFILE_ID).toSet(),
             YOUTUBE_METHOD_OPTIONS.map { it.first }.toSet()

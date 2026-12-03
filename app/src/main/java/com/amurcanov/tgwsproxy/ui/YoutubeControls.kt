@@ -138,7 +138,9 @@ internal fun YoutubeControls() {
                     6 -> R.string.youtube_fake_tls_sni_note
                     YouTubeBypassProfileCatalog.ORIGINAL_CLIENT_HELLO_PROFILE_ID,
                     YouTubeBypassProfileCatalog.SNI_OFFSET_TWO_PROFILE_ID,
-                    YouTubeBypassProfileCatalog.RANDOMIZED_FAKE_TLS_PROFILE_ID ->
+                    YouTubeBypassProfileCatalog.RANDOMIZED_FAKE_TLS_PROFILE_ID,
+                    in YouTubeBypassProfileCatalog.GOOGLEVIDEO_MULTI_SPLIT_PROFILE_ID..
+                        YouTubeBypassProfileCatalog.SIMPLE_FAKE_TLS_PROFILE_ID ->
                         R.string.youtube_method_stream_approximation_limits
                     else -> R.string.youtube_method_note
                 }

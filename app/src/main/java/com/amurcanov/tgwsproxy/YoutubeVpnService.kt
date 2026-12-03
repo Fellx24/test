@@ -73,8 +73,20 @@ class YoutubeVpnService : VpnService() {
     private data class ProfileProbe(
         val profile: BypassProfile,
         val reachableCount: Int,
-        val tlsPeerVerifiedCount: Int
-    )
+        val tlsPeerVerifiedCount: Int,
+        val googleVideoReachable: Boolean,
+        val youtubeHomeReachable: Boolean,
+        val youtubeApiReachable: Boolean
+    ) {
+        fun summary() = YouTubeProfileProbeSummary(
+            profileId = profile.id,
+            googleVideoReachable = googleVideoReachable,
+            youtubeHomeReachable = youtubeHomeReachable,
+            youtubeApiReachable = youtubeApiReachable,
+            reachableCount = reachableCount,
+            tlsPeerVerifiedCount = tlsPeerVerifiedCount
+        )
+    }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var session: Job? = null
@@ -237,53 +249,40 @@ class YoutubeVpnService : VpnService() {
             _status.value = Status.Testing
         }
         val selectedProfile = BYPASS_PROFILES.firstOrNull { it.id == requestedProfileId }
-        val profiles = selectedProfile?.let { listOf(it) } ?: BYPASS_PROFILES
+        val profiles = selectedProfile?.let { listOf(it) } ?: YouTubeBypassProfileCatalog.automaticProfileIds
+            .mapNotNull { id -> BYPASS_PROFILES.firstOrNull { it.id == id } }
         val selectionMode = if (selectedProfile == null) "automatic" else "manual"
         Log.i(TAG, "YouTube server check started ($selectionMode, ${PROBE_ENDPOINTS.size} endpoints)")
 
-        var best: ProfileProbe? = null
+        val probes = mutableListOf<ProfileProbe>()
         for (profile in profiles) {
             coroutineContext.ensureActive()
             val result = probeProfile(profile)
-            val previousBest = best
-            if (
-                previousBest == null ||
-                result.reachableCount > previousBest.reachableCount ||
-                (result.reachableCount == previousBest.reachableCount &&
-                    result.tlsPeerVerifiedCount > previousBest.tlsPeerVerifiedCount)
-            ) {
-                best = result
-            }
-            if (result.reachableCount == PROBE_ENDPOINTS.size) {
-                Log.i(TAG, "${profile.name} reached all ${PROBE_ENDPOINTS.size} YouTube endpoints")
-                return profile
-            }
+            probes += result
         }
 
-        val chosen = checkNotNull(best) { "No YouTube bypass profile could be started" }
         if (selectedProfile != null) {
+            val result = probes.single()
             Log.w(
                 TAG,
                 "Keeping manually selected ${selectedProfile.name} despite " +
-                    "${chosen.reachableCount}/${PROBE_ENDPOINTS.size} complete probes and " +
-                    "${chosen.tlsPeerVerifiedCount}/${PROBE_ENDPOINTS.size} TLS peers verified"
+                    "${result.reachableCount}/${PROBE_ENDPOINTS.size} complete probes and " +
+                    "${result.tlsPeerVerifiedCount}/${PROBE_ENDPOINTS.size} TLS peers verified"
             )
             return selectedProfile
         }
-        if (chosen.reachableCount == 0) {
-            Log.w(
-                TAG,
-                "No bypass profile completed an HTTP probe; using ${chosen.profile.name} " +
-                    "(${chosen.tlsPeerVerifiedCount}/${PROBE_ENDPOINTS.size} TLS peers verified)"
-            )
-        } else {
-            Log.w(
-                TAG,
-                "No profile reached every endpoint; using ${chosen.profile.name} " +
-                    "(${chosen.reachableCount}/${PROBE_ENDPOINTS.size} complete probes, " +
-                    "${chosen.tlsPeerVerifiedCount}/${PROBE_ENDPOINTS.size} TLS peers verified)"
-            )
+        val chosenSummary = checkNotNull(selectAutomaticYouTubeProfile(probes.map { it.summary() })) {
+            "No bypass profile received an HTTP response from redirector.googlevideo.com; " +
+                "refusing to start an unverified automatic profile"
         }
+        val chosen = checkNotNull(probes.firstOrNull { it.profile.id == chosenSummary.profileId })
+        Log.i(
+            TAG,
+            "Auto selected ${chosen.profile.name}: googlevideo HTTP response, " +
+                "${chosen.reachableCount}/${PROBE_ENDPOINTS.size} endpoint responses, " +
+                "${chosen.tlsPeerVerifiedCount}/${PROBE_ENDPOINTS.size} verified TLS peers. " +
+                "Video playback itself was not tested."
+        )
         return chosen.profile
     }
 
@@ -292,7 +291,10 @@ class YoutubeVpnService : VpnService() {
         val port = YoutubeDpi.start(profile.id)
         if (port <= 0) {
             Log.e(TAG, "Could not start YouTube bypass profile ${profile.name}")
-            return ProfileProbe(profile, reachableCount = 0, tlsPeerVerifiedCount = 0)
+            return ProfileProbe(
+                profile, reachableCount = 0, tlsPeerVerifiedCount = 0,
+                googleVideoReachable = false, youtubeHomeReachable = false, youtubeApiReachable = false
+            )
         }
 
         try {
@@ -332,7 +334,20 @@ class YoutubeVpnService : VpnService() {
                 "${profile.name}: $verifiedCount/${PROBE_ENDPOINTS.size} TLS peers verified; " +
                     "$count/${PROBE_ENDPOINTS.size} TCP/443 HTTP requests received a response"
             )
-            return ProfileProbe(profile, count, verifiedCount)
+            return ProfileProbe(
+                profile = profile,
+                reachableCount = count,
+                tlsPeerVerifiedCount = verifiedCount,
+                googleVideoReachable = results.any {
+                    it.host == GOOGLEVIDEO_PROBE_HOST && it.reachable
+                },
+                youtubeHomeReachable = results.any {
+                    it.host == YOUTUBE_HOME_PROBE_HOST && it.reachable
+                },
+                youtubeApiReachable = results.any {
+                    it.host == YOUTUBE_API_PROBE_HOST && it.reachable
+                }
+            )
         } finally {
             YoutubeDpi.stop()
         }
@@ -594,6 +609,9 @@ class YoutubeVpnService : VpnService() {
         private const val PROBE_TIMEOUT_MS = 2_500
         private const val TUNNEL_STATS_FIELDS = 4
         private const val TUNNEL_STATS_LOG_INTERVAL_MS = 10_000L
+        private const val GOOGLEVIDEO_PROBE_HOST = "redirector.googlevideo.com"
+        private const val YOUTUBE_HOME_PROBE_HOST = "www.youtube.com"
+        private const val YOUTUBE_API_PROBE_HOST = "youtubei.googleapis.com"
         private val PROBE_ENDPOINTS = listOf(
             ProbeEndpoint("www.youtube.com"),
             ProbeEndpoint("redirector.googlevideo.com", "/videoplayback"),
