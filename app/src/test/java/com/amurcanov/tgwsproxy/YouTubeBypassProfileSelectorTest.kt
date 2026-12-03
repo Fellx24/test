@@ -6,23 +6,17 @@ import org.junit.Test
 
 class YouTubeBypassProfileSelectorTest {
     @Test
-    fun refusesAutomaticProfileWhenNoVideoCdnProbeCompleted() {
+    fun refusesAutomaticProfileWhenNoEndpointReturnsAnHttpResponse() {
         val result = selectAutomaticYouTubeProfile(
             listOf(
                 YouTubeProfileProbeSummary(
                     profileId = 10,
-                    googleVideoReachable = false,
-                    youtubeHomeReachable = true,
-                    youtubeApiReachable = true,
-                    reachableCount = 6,
+                    successfulHttpCheckCount = 0,
                     tlsPeerVerifiedCount = 7
                 ),
                 YouTubeProfileProbeSummary(
                     profileId = 11,
-                    googleVideoReachable = false,
-                    youtubeHomeReachable = true,
-                    youtubeApiReachable = false,
-                    reachableCount = 4,
+                    successfulHttpCheckCount = 0,
                     tlsPeerVerifiedCount = 6
                 )
             )
@@ -32,24 +26,38 @@ class YouTubeBypassProfileSelectorTest {
     }
 
     @Test
-    fun prioritizesGoogleVideoReachabilityOverMoreControlPlaneResponses() {
+    fun selectsProfileWithTheMostSuccessfulEndpointChecks() {
         val selected = selectAutomaticYouTubeProfile(
             listOf(
                 YouTubeProfileProbeSummary(
                     profileId = 10,
-                    googleVideoReachable = false,
-                    youtubeHomeReachable = true,
-                    youtubeApiReachable = true,
-                    reachableCount = 7,
-                    tlsPeerVerifiedCount = 7
+                    successfulHttpCheckCount = 7,
+                    tlsPeerVerifiedCount = 8
                 ),
                 YouTubeProfileProbeSummary(
                     profileId = 11,
-                    googleVideoReachable = true,
-                    youtubeHomeReachable = false,
-                    youtubeApiReachable = false,
-                    reachableCount = 2,
-                    tlsPeerVerifiedCount = 2
+                    successfulHttpCheckCount = 4,
+                    tlsPeerVerifiedCount = 10
+                )
+            )
+        )
+
+        assertEquals(10, selected?.profileId)
+    }
+
+    @Test
+    fun usesVerifiedTlsCountToBreakTiesInHttpResponses() {
+        val selected = selectAutomaticYouTubeProfile(
+            listOf(
+                YouTubeProfileProbeSummary(
+                    profileId = 10,
+                    successfulHttpCheckCount = 6,
+                    tlsPeerVerifiedCount = 8
+                ),
+                YouTubeProfileProbeSummary(
+                    profileId = 11,
+                    successfulHttpCheckCount = 6,
+                    tlsPeerVerifiedCount = 9
                 )
             )
         )
@@ -63,19 +71,13 @@ class YouTubeBypassProfileSelectorTest {
             listOf(
                 YouTubeProfileProbeSummary(
                     profileId = 15,
-                    googleVideoReachable = true,
-                    youtubeHomeReachable = true,
-                    youtubeApiReachable = true,
-                    reachableCount = 7,
-                    tlsPeerVerifiedCount = 7
+                    successfulHttpCheckCount = 6,
+                    tlsPeerVerifiedCount = 9
                 ),
                 YouTubeProfileProbeSummary(
                     profileId = 16,
-                    googleVideoReachable = true,
-                    youtubeHomeReachable = true,
-                    youtubeApiReachable = true,
-                    reachableCount = 7,
-                    tlsPeerVerifiedCount = 7
+                    successfulHttpCheckCount = 6,
+                    tlsPeerVerifiedCount = 9
                 )
             )
         )

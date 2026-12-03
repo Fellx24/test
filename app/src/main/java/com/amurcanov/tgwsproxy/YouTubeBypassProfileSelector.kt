@@ -1,25 +1,19 @@
 package com.amurcanov.tgwsproxy
 
-/** Probe summary used to rank automatic candidates without treating metadata access as video access. */
+/** Probe summary used to rank automatic candidates by successful HTTP/TLS checks across endpoints. */
 internal data class YouTubeProfileProbeSummary(
     val profileId: Int,
-    val googleVideoReachable: Boolean,
-    val youtubeHomeReachable: Boolean,
-    val youtubeApiReachable: Boolean,
-    val reachableCount: Int,
+    val successfulHttpCheckCount: Int,
     val tlsPeerVerifiedCount: Int
 )
 
-/**
- * Returns null when no candidate reached the googlevideo HTTP probe. Other successful control-plane
- * checks alone are not sufficient evidence for starting an automatic bypass profile.
- */
+/** Returns null when every candidate failed to get an HTTP response from every endpoint. */
 internal fun selectAutomaticYouTubeProfile(
     results: List<YouTubeProfileProbeSummary>
 ): YouTubeProfileProbeSummary? {
     var best: YouTubeProfileProbeSummary? = null
     results.forEach { candidate ->
-        if (!candidate.googleVideoReachable) return@forEach
+        if (candidate.successfulHttpCheckCount <= 0) return@forEach
         val current = best
         if (current == null || candidate.isBetterThan(current)) best = candidate
     }
@@ -27,8 +21,8 @@ internal fun selectAutomaticYouTubeProfile(
 }
 
 private fun YouTubeProfileProbeSummary.isBetterThan(other: YouTubeProfileProbeSummary): Boolean {
-    if (youtubeHomeReachable != other.youtubeHomeReachable) return youtubeHomeReachable
-    if (youtubeApiReachable != other.youtubeApiReachable) return youtubeApiReachable
-    if (reachableCount != other.reachableCount) return reachableCount > other.reachableCount
+    if (successfulHttpCheckCount != other.successfulHttpCheckCount) {
+        return successfulHttpCheckCount > other.successfulHttpCheckCount
+    }
     return tlsPeerVerifiedCount > other.tlsPeerVerifiedCount
 }

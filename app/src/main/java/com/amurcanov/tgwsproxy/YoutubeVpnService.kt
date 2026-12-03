@@ -54,11 +54,6 @@ private typealias BypassProfile = YouTubeBypassProfileCatalog.Profile
 class YoutubeVpnService : VpnService() {
     enum class Status { Off, Starting, Testing, On, Stopping, Failed }
 
-    private data class ProbeEndpoint(
-        val host: String,
-        val httpPath: String = "/",
-        val port: Int = 443
-    )
     private data class ServerProbe(
         val host: String,
         val reachable: Boolean,
@@ -72,18 +67,12 @@ class YoutubeVpnService : VpnService() {
     )
     private data class ProfileProbe(
         val profile: BypassProfile,
-        val reachableCount: Int,
-        val tlsPeerVerifiedCount: Int,
-        val googleVideoReachable: Boolean,
-        val youtubeHomeReachable: Boolean,
-        val youtubeApiReachable: Boolean
+        val successfulHttpCheckCount: Int,
+        val tlsPeerVerifiedCount: Int
     ) {
         fun summary() = YouTubeProfileProbeSummary(
             profileId = profile.id,
-            googleVideoReachable = googleVideoReachable,
-            youtubeHomeReachable = youtubeHomeReachable,
-            youtubeApiReachable = youtubeApiReachable,
-            reachableCount = reachableCount,
+            successfulHttpCheckCount = successfulHttpCheckCount,
             tlsPeerVerifiedCount = tlsPeerVerifiedCount
         )
     }
@@ -252,13 +241,24 @@ class YoutubeVpnService : VpnService() {
         val profiles = selectedProfile?.let { listOf(it) } ?: YouTubeBypassProfileCatalog.automaticProfileIds
             .mapNotNull { id -> BYPASS_PROFILES.firstOrNull { it.id == id } }
         val selectionMode = if (selectedProfile == null) "automatic" else "manual"
-        Log.i(TAG, "YouTube server check started ($selectionMode, ${PROBE_ENDPOINTS.size} endpoints)")
+        Log.i(
+            TAG,
+            "YouTube server check started ($selectionMode, ${YouTubeProbePlan.endpoints.size} endpoints, " +
+                "${YouTubeProbePlan.attempts.size} HTTP/TLS checks)"
+        )
 
         val probes = mutableListOf<ProfileProbe>()
         for (profile in profiles) {
             coroutineContext.ensureActive()
             val result = probeProfile(profile)
             probes += result
+            if (selectedProfile == null &&
+                result.successfulHttpCheckCount == YouTubeProbePlan.attempts.size &&
+                result.tlsPeerVerifiedCount == YouTubeProbePlan.attempts.size
+            ) {
+                Log.i(TAG, "${profile.name} passed every probe; skipping remaining profiles")
+                break
+            }
         }
 
         if (selectedProfile != null) {
@@ -266,21 +266,21 @@ class YoutubeVpnService : VpnService() {
             Log.w(
                 TAG,
                 "Keeping manually selected ${selectedProfile.name} despite " +
-                    "${result.reachableCount}/${PROBE_ENDPOINTS.size} complete probes and " +
-                    "${result.tlsPeerVerifiedCount}/${PROBE_ENDPOINTS.size} TLS peers verified"
+                    "${result.successfulHttpCheckCount}/${YouTubeProbePlan.attempts.size} HTTP responses and " +
+                    "${result.tlsPeerVerifiedCount}/${YouTubeProbePlan.attempts.size} verified TLS peers"
             )
             return selectedProfile
         }
         val chosenSummary = checkNotNull(selectAutomaticYouTubeProfile(probes.map { it.summary() })) {
-            "No bypass profile received an HTTP response from redirector.googlevideo.com; " +
+            "No bypass profile received an HTTP response from any YouTube endpoint; " +
                 "refusing to start an unverified automatic profile"
         }
         val chosen = checkNotNull(probes.firstOrNull { it.profile.id == chosenSummary.profileId })
         Log.i(
             TAG,
-            "Auto selected ${chosen.profile.name}: googlevideo HTTP response, " +
-                "${chosen.reachableCount}/${PROBE_ENDPOINTS.size} endpoint responses, " +
-                "${chosen.tlsPeerVerifiedCount}/${PROBE_ENDPOINTS.size} verified TLS peers. " +
+            "Auto selected ${chosen.profile.name}: " +
+                "${chosen.successfulHttpCheckCount}/${YouTubeProbePlan.attempts.size} HTTP responses, " +
+                "${chosen.tlsPeerVerifiedCount}/${YouTubeProbePlan.attempts.size} verified TLS peers. " +
                 "Video playback itself was not tested."
         )
         return chosen.profile
@@ -292,68 +292,74 @@ class YoutubeVpnService : VpnService() {
         if (port <= 0) {
             Log.e(TAG, "Could not start YouTube bypass profile ${profile.name}")
             return ProfileProbe(
-                profile, reachableCount = 0, tlsPeerVerifiedCount = 0,
-                googleVideoReachable = false, youtubeHomeReachable = false, youtubeApiReachable = false
+                profile, successfulHttpCheckCount = 0, tlsPeerVerifiedCount = 0
             )
         }
 
         try {
             val results = coroutineScope {
-                PROBE_ENDPOINTS.map { endpoint ->
-                    async(Dispatchers.IO) { probeServer(port, endpoint) }
-                }.awaitAll()
+                YouTubeProbePlan.endpoints.map { endpoint ->
+                    async(Dispatchers.IO) {
+                        YouTubeProbePlan.tlsProtocols.map { tlsProtocol ->
+                            probeServer(port, endpoint, tlsProtocol)
+                        }
+                    }
+                }.awaitAll().flatten()
             }
             results.forEachIndexed { index, result ->
-                val endpoint = PROBE_ENDPOINTS[index]
+                val attempt = YouTubeProbePlan.attempts[index]
+                val endpoint = attempt.endpoint
+                val protocolLabel = attempt.tlsProtocol ?: "default TLS"
                 if (result.reachable) {
                     val response = result.httpStatus?.let {
-                        "; TCP/${endpoint.port} HEAD ${endpoint.httpPath} returned HTTP $it"
+                        "; TCP/${endpoint.port} HTTP/1.1 HEAD ${endpoint.httpPath} returned HTTP $it"
                     }.orEmpty()
                     Log.i(
                         TAG,
-                        "YouTube server ${result.host}:${endpoint.port}: TLS handshake completed in " +
+                        "YouTube server ${result.host}:${endpoint.port} ($protocolLabel): " +
+                            "TLS handshake completed in " +
                             "${result.tlsHandshakeElapsedMs} ms, ${result.tlsProtocol} " +
                             "${result.tlsCipherSuite}$response (total ${result.elapsedMs} ms)"
                     )
                 } else if (result.tlsPeerVerified) {
                     Log.w(
                         TAG,
-                        "YouTube server ${result.host}:${endpoint.port}: TLS handshake completed in " +
-                            "${result.tlsHandshakeElapsedMs} ms, ${result.tlsProtocol} " +
+                        "YouTube server ${result.host}:${endpoint.port} ($protocolLabel): " +
+                            "TLS handshake completed in ${result.tlsHandshakeElapsedMs} ms, " +
+                            "${result.tlsProtocol} " +
                             "${result.tlsCipherSuite}; HEAD ${endpoint.httpPath} failed: " +
                             (result.error ?: "HTTP probe failed")
                     )
                 } else {
-                    Log.w(TAG, "YouTube server ${result.host}:${endpoint.port}: ${result.error ?: "unavailable"}")
+                    Log.w(
+                        TAG,
+                        "YouTube server ${result.host}:${endpoint.port} ($protocolLabel): " +
+                            (result.error ?: "unavailable")
+                    )
                 }
             }
             val count = results.count { it.reachable }
             val verifiedCount = results.count { it.tlsPeerVerified }
             Log.i(
                 TAG,
-                "${profile.name}: $verifiedCount/${PROBE_ENDPOINTS.size} TLS peers verified; " +
-                    "$count/${PROBE_ENDPOINTS.size} TCP/443 HTTP requests received a response"
+                "${profile.name}: $verifiedCount/${YouTubeProbePlan.attempts.size} TLS peers verified; " +
+                    "$count/${YouTubeProbePlan.attempts.size} TCP/443 HTTP/1.1 requests received a response"
             )
             return ProfileProbe(
                 profile = profile,
-                reachableCount = count,
-                tlsPeerVerifiedCount = verifiedCount,
-                googleVideoReachable = results.any {
-                    it.host == GOOGLEVIDEO_PROBE_HOST && it.reachable
-                },
-                youtubeHomeReachable = results.any {
-                    it.host == YOUTUBE_HOME_PROBE_HOST && it.reachable
-                },
-                youtubeApiReachable = results.any {
-                    it.host == YOUTUBE_API_PROBE_HOST && it.reachable
-                }
+                successfulHttpCheckCount = count,
+                tlsPeerVerifiedCount = verifiedCount
             )
         } finally {
             YoutubeDpi.stop()
         }
     }
 
-    private fun probeServer(port: Int, endpoint: ProbeEndpoint): ServerProbe {
+    private fun probeServer(
+        port: Int,
+        endpoint: YouTubeProbeEndpoint,
+        requestedTlsProtocol: String?
+    ): ServerProbe {
         val startedAt = System.nanoTime()
         var tlsSocket: SSLSocket? = null
         var tlsPeerVerified = false
@@ -373,10 +379,18 @@ class YoutubeVpnService : VpnService() {
             val tls = factory.createSocket(socket, host, endpoint.port, true) as SSLSocket
             tlsSocket = tls
             tls.soTimeout = PROBE_TIMEOUT_MS
-            configureHttpsPeerIdentity(tls, host)
-            stage = "TLS handshake"
+            stage = requestedTlsProtocol?.let { "TLS handshake ($it)" } ?: "TLS handshake"
             val handshakeStartedAt = System.nanoTime()
             try {
+                configureHttpsPeerIdentity(tls, host)
+                if (requestedTlsProtocol != null) {
+                    if (requestedTlsProtocol !in tls.supportedProtocols) {
+                        throw SSLHandshakeException(
+                            "$requestedTlsProtocol is not supported on this Android version"
+                        )
+                    }
+                    tls.enabledProtocols = arrayOf(requestedTlsProtocol)
+                }
                 tls.startHandshake()
             } finally {
                 tlsHandshakeElapsedMs = elapsedMillis(handshakeStartedAt)
@@ -403,7 +417,7 @@ class YoutubeVpnService : VpnService() {
             )
         } catch (error: Exception) {
             val probeFailure = probeError(error, stage).let { message ->
-                if (stage == "TLS handshake" && tlsHandshakeElapsedMs != null) {
+                if (stage.startsWith("TLS handshake") && tlsHandshakeElapsedMs != null) {
                     "$message after ${tlsHandshakeElapsedMs} ms"
                 } else {
                     message
@@ -488,8 +502,8 @@ class YoutubeVpnService : VpnService() {
 
     private fun probeError(error: Exception, stage: String): String {
         if (findCause<SocketTimeoutException>(error) != null) {
+            if (stage.startsWith("TLS handshake")) return "$stage timeout"
             return when (stage) {
-                "TLS handshake" -> "TLS handshake timeout"
                 "TLS certificate validation" -> "TLS certificate validation timeout"
                 "HTTP response" -> "HTTP response timeout after successful TLS handshake"
                 else -> "$stage timeout"
@@ -497,9 +511,9 @@ class YoutubeVpnService : VpnService() {
         }
         if (findCause<UnknownHostException>(error) != null) return "DNS failed during $stage"
         if (findCause<SSLPeerUnverifiedException>(error) != null) return "TLS certificate check failed"
-        if (stage == "TLS handshake" && findCause<SSLHandshakeException>(error) != null) {
+        if (stage.startsWith("TLS handshake") && findCause<SSLHandshakeException>(error) != null) {
             val detail = error.message?.lineSequence()?.firstOrNull()?.take(60)
-            return if (detail.isNullOrBlank()) "TLS handshake failed" else "TLS handshake failed: $detail"
+            return if (detail.isNullOrBlank()) "$stage failed" else "$stage failed: $detail"
         }
         val detail = error.message?.lineSequence()?.firstOrNull()?.take(60)
             ?: error.javaClass.simpleName
@@ -609,18 +623,6 @@ class YoutubeVpnService : VpnService() {
         private const val PROBE_TIMEOUT_MS = 2_500
         private const val TUNNEL_STATS_FIELDS = 4
         private const val TUNNEL_STATS_LOG_INTERVAL_MS = 10_000L
-        private const val GOOGLEVIDEO_PROBE_HOST = "redirector.googlevideo.com"
-        private const val YOUTUBE_HOME_PROBE_HOST = "www.youtube.com"
-        private const val YOUTUBE_API_PROBE_HOST = "youtubei.googleapis.com"
-        private val PROBE_ENDPOINTS = listOf(
-            ProbeEndpoint("www.youtube.com"),
-            ProbeEndpoint("redirector.googlevideo.com", "/videoplayback"),
-            ProbeEndpoint("youtubei.googleapis.com"),
-            ProbeEndpoint("jnn-pa.googleapis.com"),
-            ProbeEndpoint("i.ytimg.com"),
-            ProbeEndpoint("www.youtubekids.com"),
-            ProbeEndpoint("music.youtube.com")
-        )
         private val BYPASS_PROFILES = YouTubeBypassProfileCatalog.profiles
         internal val CANDIDATE_PROFILE_IDS: List<Int> get() = BYPASS_PROFILES.map { it.id }
 
