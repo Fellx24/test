@@ -68,12 +68,14 @@ class YoutubeVpnService : VpnService() {
     private data class ProfileProbe(
         val profile: BypassProfile,
         val successfulHttpCheckCount: Int,
-        val tlsPeerVerifiedCount: Int
+        val tlsPeerVerifiedCount: Int,
+        val respondingHosts: Set<String> = emptySet()
     ) {
         fun summary() = YouTubeProfileProbeSummary(
             profileId = profile.id,
             successfulHttpCheckCount = successfulHttpCheckCount,
-            tlsPeerVerifiedCount = tlsPeerVerifiedCount
+            tlsPeerVerifiedCount = tlsPeerVerifiedCount,
+            respondingHosts = respondingHosts
         )
     }
 
@@ -143,6 +145,7 @@ class YoutubeVpnService : VpnService() {
         destroyed = true
         scope.cancel()
         _youtubeMediaBytes.value = null
+        _automaticProfile.value = null
         youtubeMediaTestSession.reset()
         if (_status.value != Status.Failed) _status.value = Status.Off
         super.onDestroy()
@@ -164,6 +167,9 @@ class YoutubeVpnService : VpnService() {
         val profile = selectBypassProfile(requestedProfileId)
         coroutineContext.ensureActive()
         Log.i(TAG, "YouTube VPN selected ${profile.name}")
+        if (requestedProfileId == SettingsStore.AUTO_YOUTUBE_BYPASS_PROFILE) {
+            _automaticProfile.value = profile.id
+        }
 
         val builder = Builder()
             .setSession(getString(R.string.youtube_title))
@@ -238,7 +244,7 @@ class YoutubeVpnService : VpnService() {
             _status.value = Status.Testing
         }
         val selectedProfile = BYPASS_PROFILES.firstOrNull { it.id == requestedProfileId }
-        val profiles = selectedProfile?.let { listOf(it) } ?: YouTubeBypassProfileCatalog.automaticProfileIds
+        val profiles = selectedProfile?.let { listOf(it) } ?: automaticCandidates(_skippedProfiles.value)
             .mapNotNull { id -> BYPASS_PROFILES.firstOrNull { it.id == id } }
         val selectionMode = if (selectedProfile == null) "automatic" else "manual"
         Log.i(
@@ -266,20 +272,20 @@ class YoutubeVpnService : VpnService() {
             Log.w(
                 TAG,
                 "Keeping manually selected ${selectedProfile.name} despite " +
-                    "${result.successfulHttpCheckCount}/${YouTubeProbePlan.attempts.size} HTTP responses and " +
+                    "${result.successfulHttpCheckCount}/${YouTubeProbePlan.attempts.size} accepted HTTP responses and " +
                     "${result.tlsPeerVerifiedCount}/${YouTubeProbePlan.attempts.size} verified TLS peers"
             )
             return selectedProfile
         }
         val chosenSummary = checkNotNull(selectAutomaticYouTubeProfile(probes.map { it.summary() })) {
-            "No bypass profile received an HTTP response from any YouTube endpoint; " +
+            "No profile passed both Googlevideo and YouTube API checks; " +
                 "refusing to start an unverified automatic profile"
         }
         val chosen = checkNotNull(probes.firstOrNull { it.profile.id == chosenSummary.profileId })
         Log.i(
             TAG,
             "Auto selected ${chosen.profile.name}: " +
-                "${chosen.successfulHttpCheckCount}/${YouTubeProbePlan.attempts.size} HTTP responses, " +
+                "${chosen.successfulHttpCheckCount}/${YouTubeProbePlan.attempts.size} accepted HTTP responses, " +
                 "${chosen.tlsPeerVerifiedCount}/${YouTubeProbePlan.attempts.size} verified TLS peers. " +
                 "Video playback itself was not tested."
         )
@@ -338,17 +344,22 @@ class YoutubeVpnService : VpnService() {
                     )
                 }
             }
-            val count = results.count { it.reachable }
+            val accepted = results.filter { it.tlsPeerVerified && acceptsYouTubeProbe(it.httpStatus) }
+            val hosts = accepted.mapTo(mutableSetOf()) { it.host }
+            val count = accepted.size
+            val missing = requiredYouTubeHosts - hosts
+            if (missing.isNotEmpty()) Log.w(TAG, "${profile.name}: failed required checks: $missing")
             val verifiedCount = results.count { it.tlsPeerVerified }
             Log.i(
                 TAG,
                 "${profile.name}: $verifiedCount/${YouTubeProbePlan.attempts.size} TLS peers verified; " +
-                    "$count/${YouTubeProbePlan.attempts.size} TCP/443 HTTP/1.1 requests received a response"
+                    "$count/${YouTubeProbePlan.attempts.size} TCP/443 HTTP/1.1 checks passed"
             )
             return ProfileProbe(
                 profile = profile,
                 successfulHttpCheckCount = count,
-                tlsPeerVerifiedCount = verifiedCount
+                tlsPeerVerifiedCount = verifiedCount,
+                respondingHosts = hosts
             )
         } finally {
             YoutubeDpi.stop()
@@ -632,6 +643,22 @@ class YoutubeVpnService : VpnService() {
         private val _youtubeMediaBytes = MutableStateFlow<Long?>(null)
         val youtubeMediaBytes = _youtubeMediaBytes.asStateFlow()
         internal val youtubeMediaTestSession = YouTubeMediaTestSession()
+        private val _automaticProfile = MutableStateFlow<Int?>(null)
+        internal val automaticProfile = _automaticProfile.asStateFlow()
+        private val _skippedProfiles = MutableStateFlow<Set<Int>>(emptySet())
+        internal val skippedProfiles = _skippedProfiles.asStateFlow()
+
+        internal fun skipAndStop(context: Context, id: Int) {
+            if (_status.value != Status.On || _automaticProfile.value != id ||
+                youtubeMediaTestSession.state.value.result?.classification?.canSkipProfile() != true
+            ) return
+            _skippedProfiles.value = _skippedProfiles.value + id
+            stop(context)
+        }
+
+        internal fun resetSkippedProfiles() {
+            _skippedProfiles.value = emptySet()
+        }
 
         internal fun sampleYoutubeMediaBytes(): Long? =
             YouTubeMediaProbe.sampleBytes {

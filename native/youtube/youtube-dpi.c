@@ -71,7 +71,8 @@ static void *proxy_worker(void *unused)
     APPEND_ARG("--ip=127.0.0.1");
     APPEND_ARG("--proto=t");
     APPEND_ARG("--pf=443");
-    APPEND_ARG("--hosts=:" YOUTUBE_DOMAINS " " DISCORD_DOMAINS " " DISCORD_EXACT_HOSTS);
+    APPEND_ARG("--hosts=:" YOUTUBE_DOMAINS " " DISCORD_DOMAINS " " DISCORD_EXACT_HOSTS
+               " " ADDITIONAL_TLS_DOMAINS);
 
     switch (proxy_profile) {
         case 1:

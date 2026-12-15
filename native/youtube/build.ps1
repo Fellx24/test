@@ -209,6 +209,20 @@ foreach ($abi in $targets.Keys) {
         $binaryStrings = & $llvmStrings $library 2>&1
         if ($LASTEXITCODE -ne 0) { throw "Could not inspect strings in $library" }
         $binaryStringsText = $binaryStrings -join "`n"
+        if ($libraryName -eq 'libyoutube-dpi.so') {
+            $hosts = @($binaryStrings | Where-Object { $_.StartsWith('--hosts=:') })
+            if ($hosts.Count -ne 1) { throw "Expected one TLS host filter in $library" }
+            $rules = $hosts[0].Substring('--hosts=:'.Length).Split(' ')
+            if (($rules | Sort-Object -Unique).Count -ne 238 -or $rules.Count -ne 238) {
+                throw "Expected 238 distinct TLS host rules in $library"
+            }
+            foreach ($hostName in 'dns.google','dns.quad9.net','dns.nextdns.io','doh.opendns.com',
+                     'doh.cleanbrowsing.org','freedns.controld.com','wikimedia-dns.org','cloudflare-dns.com') {
+                if ($rules -notcontains ".$hostName" -or $rules -contains $hostName) {
+                    throw "Expected exact-only DNS rule for $hostName in $library"
+                }
+            }
+        }
         foreach ($expectedString in $requiredStrings[$libraryName]) {
             if ($binaryStringsText -notmatch [regex]::Escape($expectedString)) {
                 throw "Expected '$expectedString' was not found in $library"

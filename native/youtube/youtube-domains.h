@@ -59,4 +59,19 @@
 #define DISCORD_EXACT_HOSTS \
     ".discord-attachments-uploads-prd.storage.googleapis.com"
 
+/* Additional entries from Flowseal/zapret-discord-youtube 71c60a9, lists/list-google.txt
+ * and lists/list-general.txt. Upstream ^ is our exact-only leading dot. */
+#define ADDITIONAL_TLS_DOMAINS \
+    "play.google.com fonts.googleapis.com google.ru .dns.google" \
+    " .dns.quad9.net .dns.nextdns.io .doh.opendns.com .doh.cleanbrowsing.org" \
+    " .freedns.controld.com .wikimedia-dns.org .cloudflare-dns.com cloudflare-ech.com" \
+    " encryptedsni.com cloudflareaccess.com cloudflareapps.com cloudflarebolt.com" \
+    " cloudflareclient.com cloudflareinsights.com cloudflareok.com cloudflarepartners.com" \
+    " cloudflareportal.com cloudflarepreview.com cloudflareresolve.com cloudflaressl.com" \
+    " cloudflarestatus.com cloudflarestorage.com cloudflarestream.com cloudflaretest.com" \
+    " cloudfront.net discord.app discord.status discordcdn.com" \
+    " discordsez.com zendesk.com frankerfacez.com ffzap.com" \
+    " betterttv.net 7tv.app 7tv.io localizeapi.com" \
+    " klipy.com live-video.net"
+
 #endif

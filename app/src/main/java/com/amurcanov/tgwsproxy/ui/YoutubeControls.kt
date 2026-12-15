@@ -41,6 +41,8 @@ import com.amurcanov.tgwsproxy.YoutubeVpnService.Status
 import com.amurcanov.tgwsproxy.YouTubeConnectionDiagnostic
 import com.amurcanov.tgwsproxy.YouTubeEndpointCheck
 import com.amurcanov.tgwsproxy.YouTubeMediaCheckResult
+import com.amurcanov.tgwsproxy.canSkipProfile
+import com.amurcanov.tgwsproxy.automaticCandidates
 import com.amurcanov.tgwsproxy.YouTubeMediaProbe
 import com.amurcanov.tgwsproxy.YouTubeProbeIssue
 import kotlinx.coroutines.Dispatchers
@@ -57,6 +59,8 @@ internal val YOUTUBE_METHOD_OPTIONS = listOf(
 internal fun YoutubeControls() {
     val context = LocalContext.current
     val status by YoutubeVpnService.status.collectAsStateWithLifecycle()
+    val activeAuto by YoutubeVpnService.automaticProfile.collectAsStateWithLifecycle()
+    val skipped by YoutubeVpnService.skippedProfiles.collectAsStateWithLifecycle()
     val youtubeMediaBytes by YoutubeVpnService.youtubeMediaBytes.collectAsStateWithLifecycle()
     val mediaTestState by YoutubeVpnService.youtubeMediaTestSession.state.collectAsStateWithLifecycle()
     val settingsStore = remember(context) { SettingsStore(context) }
@@ -70,6 +74,8 @@ internal fun YoutubeControls() {
     )
     val methodOptions = YOUTUBE_METHOD_OPTIONS
     val canChangeMethod = status == Status.Off || status == Status.Failed
+    val auto = selectedProfile == SettingsStore.AUTO_YOUTUBE_BYPASS_PROFILE
+    val exhausted = auto && skipped.isNotEmpty() && automaticCandidates(skipped).isEmpty()
 
     fun message(resource: Int) = Toast.makeText(context, resource, Toast.LENGTH_SHORT).show()
 
@@ -148,6 +154,13 @@ internal fun YoutubeControls() {
             color = colors.onSurfaceVariant,
             style = MaterialTheme.typography.bodySmall
         )
+        if (auto && skipped.isNotEmpty() && canChangeMethod) {
+            val names = methodOptions.filter { it.first in skipped }.map { stringResource(it.second) }
+            Text(stringResource(R.string.youtube_skipped, names.joinToString()))
+            Button(onClick = { YoutubeVpnService.resetSkippedProfiles() }) {
+                Text(stringResource(R.string.youtube_reset_skipped))
+            }
+        }
         if (status == Status.Failed) {
             Text(stringResource(R.string.youtube_start_failed), color = colors.error)
         }
@@ -160,7 +173,7 @@ internal fun YoutubeControls() {
                     if (permission == null) start() else requestVpn.launch(permission)
                 }
             },
-            enabled = status != Status.Starting && status != Status.Testing && status != Status.Stopping,
+            enabled = status == Status.On || (canChangeMethod && !exhausted),
             modifier = Modifier.fillMaxWidth()
         ) {
             Text(stringResource(when (status) {
@@ -220,6 +233,7 @@ internal fun YoutubeControls() {
             Button(
                 onClick = {
                     val currentBytes = YoutubeVpnService.sampleYoutubeMediaBytes()
+                    mediaTestNotice = null
                     YoutubeVpnService.youtubeMediaTestSession.finish(currentBytes)
                 },
                 enabled = status == Status.On,
@@ -241,6 +255,17 @@ internal fun YoutubeControls() {
             val resultText = result.receivedBytes?.let { receivedBytes ->
                 stringResource(resultString, Formatter.formatShortFileSize(context, receivedBytes))
             } ?: stringResource(resultString)
+            activeAuto?.let { id ->
+                if (status == Status.On && result.classification.canSkipProfile()) {
+                    Button(onClick = {
+                        mediaTestNotice = null
+                        YoutubeVpnService.skipAndStop(context, id)
+                    }) {
+                        val label = methodOptions.first { it.first == id }.second
+                        Text(stringResource(R.string.youtube_skip_stop, stringResource(label)))
+                    }
+                }
+            }
             Text(
                 resultText,
                 color = if (result.classification == YouTubeMediaCheckResult.GOOGLEVIDEO_TCP_TRAFFIC_SEEN) {
